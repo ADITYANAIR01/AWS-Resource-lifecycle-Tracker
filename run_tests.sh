@@ -19,7 +19,7 @@ echo ""
 run_pytest_tests() {
     echo -e "${YELLOW}Running pytest tests...${NC}"
     
-    if [ -f "tests/test_*.py" ] || [ -d "tests/unit" ]; then
+    if ls tests/test_*.py >/dev/null 2>&1 || [ -d "tests/unit" ]; then
         pytest tests/ -v
         echo -e "${GREEN}✓ Pytest tests complete${NC}"
     else
@@ -49,8 +49,8 @@ run_security_checks() {
 run_lint() {
     echo -e "${YELLOW}Running linters...${NC}"
     
-    echo "  - flake8..."
-    flake8 poller/ app/ --max-line-length=88 --extend-ignore=E203,W503 || true
+    echo "  - ruff..."
+    ruff check poller/ app/ || true
     
     echo "  - black (check only)..."
     black --check poller/ app/ || true
@@ -72,13 +72,14 @@ case "${1:-all}" in
         ;;
     all)
         run_security_checks
+        run_pytest_tests
         ;;
     *)
         echo "Usage: $0 [security|pytest|lint|all]"
         echo ""
         echo "  security     - Run security checks (SQL injection + query validation)"
         echo "  pytest       - Run pytest tests (when they exist)"
-        echo "  lint         - Run code linters (flake8, black)"
+        echo "  lint         - Run code linters (ruff, black)"
         echo "  all          - Run security checks (default)"
         exit 1
         ;;

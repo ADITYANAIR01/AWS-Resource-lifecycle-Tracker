@@ -5,8 +5,9 @@ Collects NAT gateways in the configured region and stores them under
 resource_type='nat_gateway'.
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_nat_gateway_cost
+
+from collectors.base import BaseCollector
 
 
 class NatGatewayCollector(BaseCollector):

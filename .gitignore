@@ -1,9 +1,17 @@
 # Environment variables — NEVER commit real credentials
 .env
 
+# LocalStack lab — license credentials + all localstack artifacts, NEVER commit
+/localstack-lab/
+.env.localstack
+localstack.env
+
 
 # Python
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
 *.py[cod]
 *.pyo
 *.pyd
@@ -51,6 +59,16 @@ cdk.context.json
 *.log
 logs/
 
+# Local policy files (may contain internal naming) — example stays tracked
+config/policies.yaml
+
+# SQLite databases (local dev/test artifacts)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
 # Node (CDK dependency)
 node_modules/
 details.txt
+

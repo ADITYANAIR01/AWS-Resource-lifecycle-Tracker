@@ -1,0 +1,39 @@
+name: Tests
+
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'poller/**'
+      - 'tests/**'
+      - 'manage.py'
+      - 'pyproject.toml'
+      - '.github/workflows/test.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'poller/**'
+      - 'tests/**'
+      - 'manage.py'
+      - 'pyproject.toml'
+      - '.github/workflows/test.yml'
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - name: Install dependencies
+        run: |
+          pip install pytest==9.2.0 -r app/requirements.txt -r poller/requirements.txt
+      - name: Audit dependencies for known vulnerabilities
+        run: |
+          pip install pip-audit
+          pip-audit -r app/requirements.txt -r poller/requirements.txt
+      - name: Run regression tests (SQLite, schema v4)
+        env:
+          DATABASE_PATH: /tmp/ci-lifecycle.db
+        run: python -m pytest tests/ -q

@@ -1,6 +1,6 @@
-FROM python:3.11-slim
+FROM python:3.15-alpine
 
-RUN useradd --create-home --shell /bin/bash appuser
+RUN adduser -D -s /bin/sh appuser && mkdir -p /data && chown appuser:appuser /data
 
 WORKDIR /home/appuser/poller
 
@@ -12,4 +12,3 @@ COPY . .
 USER appuser
 
 CMD ["python", "main.py"]
-

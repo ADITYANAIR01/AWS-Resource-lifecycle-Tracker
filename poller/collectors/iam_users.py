@@ -22,7 +22,7 @@ The actual alerting threshold is evaluated in Phase 5 alert engine —
 here we just store the raw last-activity date.
 """
 
-from datetime import timezone
+from datetime import UTC, datetime
 
 from collectors.base import BaseCollector
 
@@ -51,8 +51,17 @@ class IAMUserCollector(BaseCollector):
                     # Get tags for this user
                     tags = self._fetch_user_tags(client, username)
 
+                    # MFA finding: users with a console password should have
+                    # MFA. Record _mfa_enabled on the tag set ("true"/"false"
+                    # when a console password exists, "n/a" without one); the
+                    # tag is omitted if the check fails — never crashes the
+                    # collector.
+                    mfa_status = self._mfa_status(client, username)
+                    if mfa_status is not None:
+                        tags["_mfa_enabled"] = mfa_status
+
                     # Get last activity across all access keys
-                    last_activity = self._get_last_activity(client, username, user)
+                    last_activity, key_age_days = self._get_last_activity(client, username, user)
 
                     # State based on whether we found any activity timestamp
                     state = "active" if last_activity else "inactive"
@@ -71,6 +80,7 @@ class IAMUserCollector(BaseCollector):
                             # by insert_or_update_resource; the iam_user_inactive
                             # rule measures this column, NOT last_modified.
                             "last_activity_at": last_activity,
+                            "key_age_days": key_age_days,
                             "tags": tags,
                             "estimated_cost_usd": 0,
                             "raw_api_response": {
@@ -93,9 +103,11 @@ class IAMUserCollector(BaseCollector):
         """
         Find the most recent activity timestamp for a user.
         Checks: console password last used + each access key last used.
-        Returns the most recent datetime or None if no activity found.
+        Returns (most recent datetime or None, max access-key age days or None).
         """
         timestamps = []
+        key_ages = []
+        _now = datetime.now(UTC)
 
         # Console last login
         password_last_used = user.get("PasswordLastUsed")
@@ -106,6 +118,11 @@ class IAMUserCollector(BaseCollector):
         try:
             keys_response = client.list_access_keys(UserName=username)
             for key in keys_response.get("AccessKeyMetadata", []):
+                created = key.get("CreateDate")
+                if created is not None:
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=UTC)
+                    key_ages.append((_now - created).days)
                 key_id = key.get("AccessKeyId")
                 if not key_id:
                     continue
@@ -122,17 +139,18 @@ class IAMUserCollector(BaseCollector):
         except Exception as e:
             self.logger.warning(f"Could not fetch access keys for user {username}: {e}")
 
+        max_key_age = max(key_ages) if key_ages else None
         if not timestamps:
-            return None
+            return None, max_key_age
 
         # Normalise all timestamps to UTC-aware
         aware = []
         for ts in timestamps:
             if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.replace(tzinfo=UTC)
             aware.append(ts)
 
-        return max(aware)
+        return max(aware), max_key_age
 
     def _fetch_user_tags(self, client, username: str) -> dict:
         """Fetch tags for an IAM user. Returns {} on failure."""
@@ -142,3 +160,25 @@ class IAMUserCollector(BaseCollector):
         except Exception as e:
             self.logger.warning(f"Could not fetch tags for IAM user {username}: {e}")
             return {}
+
+    def _mfa_status(self, client, username: str):
+        """
+        Determine MFA status for an IAM user.
+
+        Returns "true" if the user has a console password and at least one
+        MFA device, "false" if they have a console password but no MFA
+        devices, "n/a" if they have no console login profile, or None if the
+        check failed (the caller omits the tag).
+        """
+        try:
+            try:
+                client.get_login_profile(UserName=username)
+            except client.exceptions.NoSuchEntityException:
+                # No console password — MFA is not applicable.
+                return "n/a"
+            # Has a console password — check for registered MFA devices.
+            devices = client.list_mfa_devices(UserName=username).get("MFADevices", [])
+            return "true" if devices else "false"
+        except Exception as e:
+            self.logger.warning(f"MFA check failed for IAM user {username}: {e}")
+            return None

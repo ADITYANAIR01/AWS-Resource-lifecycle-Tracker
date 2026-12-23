@@ -1,0 +1,11 @@
+# Root-level dependencies — single entry point for local dev / CI / audit.
+# Canonical per-service pins stay in app/requirements.txt,
+# poller/requirements.txt, mcp_server/requirements.txt and
+# requirements-dev.txt (the Docker images build from those);
+# this file just aggregates them, deduplicated by pip.
+# Audit: pip-audit -r requirements.txt
+
+-r app/requirements.txt
+-r poller/requirements.txt
+-r mcp_server/requirements.txt
+-r requirements-dev.txt

@@ -11,7 +11,6 @@ Before you begin, ensure you have the following:
 
 - AccountId: Your 12-digit AWS Account ID.
 - AlertEmail: A valid email address for alert notifications (must be confirmed via AWS email).
-- DBPassword: A strong password for the RDS PostgreSQL database (8-41 chars, allowed: letters, numbers, ! # $ % ^ & * - _ = +).
 - DashboardPassword: Password for the web dashboard (8-64 chars, allowed: letters, numbers, ! # $ % ^ & * - _ = + @ .).
 - For customizing the schedule, refer to the [Example Schedule Templates](#example-schedule-templates) section below.
 - CloudFormation Console Access: Ability to upload and launch a stack via the AWS CloudFormation Console.
@@ -67,8 +66,8 @@ Before you begin, ensure you have the following:
 
 5.How Scheduled Mode Works
 
-- The EC2 instance and RDS database are started automatically on the schedule you set (default: Monday and Thursday mornings, IST).
-- After polling and exporting a snapshot, both EC2 and RDS are automatically stopped to minimize costs.
+- The EC2 instance is started automatically on the schedule you set (default: Monday and Thursday mornings, IST).
+- After polling and exporting a snapshot, EC2 is automatically stopped to minimize costs (SQLite DB lives on the EBS volume; daily backup uploaded to S3).
 - The dashboard is accessible only when EC2 is running.The snapshot URL is always available.
 - The Elastic IP ensures the dashboard URL never changes, even after stop/start cycles.
 
@@ -83,7 +82,7 @@ Before you begin, ensure you have the following:
 
 8.Cleanup
 
-- To remove all resources, delete the CloudFormation stack.If you chose to retain data, manually delete the S3 bucket, RDS snapshot, and Elastic IP as described in the stack outputs.
+- To remove all resources, delete the CloudFormation stack. If you chose to retain data, manually delete the S3 bucket (snapshots + SQLite `backups/`) and Elastic IP as described in the stack outputs.
 
 ---
 

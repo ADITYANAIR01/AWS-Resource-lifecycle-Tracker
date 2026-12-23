@@ -5,8 +5,9 @@ Collects ELBv2 load balancers in the configured region and stores them
 under resource_type='load_balancer'.
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_load_balancer_cost
+
+from collectors.base import BaseCollector
 
 
 class LoadBalancerCollector(BaseCollector):

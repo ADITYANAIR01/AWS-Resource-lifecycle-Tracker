@@ -14,7 +14,6 @@ import os
 
 import boto3
 from botocore.config import Config
-
 from utils.logger import get_logger
 
 logger = get_logger("poller.notifier.sns")

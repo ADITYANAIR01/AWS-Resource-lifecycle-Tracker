@@ -23,9 +23,9 @@
   </div>
   <div class="card" id="card-cost">
     <div class="card-accent-line"></div>
-    <div class="card-label">Est. Total Cost</div>
+    <div class="card-label">Est. Monthly Cost</div>
     <div class="card-value mono" id="stat-cost">—</div>
-    <div class="card-sub" title="On-demand ap-south-1 approximations. Excludes data transfer, RI/Savings Plans, Spot and free tier. S3 tracked at $0 (usage not metered); CloudFront is a $0.01 placeholder; Elastic IPs show a 1-hour floor; EKS node cost uses the first instance type only.">On-demand pricing only · approximations ⓘ</div>
+    <div class="card-sub" title="Estimated monthly run-rate at on-demand ap-south-1 rates. Excludes data transfer, RI/Savings Plans, Spot and free tier. S3 tracked at $0 (usage not metered); CloudFront is a $0.01/mo placeholder; EKS node cost is counted on the EC2 rows.">Monthly run-rate · approximations ⓘ</div>
   </div>
   <div class="card" id="card-poll">
     <div class="card-accent-line"></div>
@@ -59,6 +59,33 @@
     </div>
   </div>
 </div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-accent-line"></div>
+  <div class="section-header">Cost & Count by Tag</div>
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
+    <label for="group-by-tag" style="font-size:0.78rem;color:var(--text-secondary)">Group by</label>
+    <select id="group-by-tag" class="filter-select">
+      <option value="Owner" selected>Owner</option>
+      <option value="Project">Project</option>
+      <option value="Environment">Environment</option>
+      <option value="Site">Site</option>
+      <option value="Plant">Plant</option>
+      <option value="Team">Team</option>
+    </select>
+  </div>
+  <div id="grouping-bars">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="skeleton skeleton-text" style="width:100%;height:24px"></div>
+      <div class="skeleton skeleton-text" style="width:85%;height:24px"></div>
+      <div class="skeleton skeleton-text" style="width:70%;height:24px"></div>
+    </div>
+  </div>
+  <div style="font-size:0.75rem;color:var(--text-dim);margin-top:12px">
+    Bars are scaled by estimated monthly run-rate. Untagged resources appear as (none).
+  </div>
+</div>
+
 <div class="card" style="margin-top:16px">
   <div class="card-accent-line"></div>
   <div class="section-header">Coverage &amp; Cost Notes</div>

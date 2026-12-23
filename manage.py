@@ -24,15 +24,13 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional
-
+from typing import Any
 
 # Ensure we can import poller modules (which use top-level imports like `db.*`)
 _PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(_PROJECT_ROOT / "poller"))
 
 from utils.logger import get_logger  # noqa: E402
-
 
 logger = get_logger("manage")
 
@@ -44,9 +42,9 @@ def _db():
     """
     try:
         from db.connection import (
-            init_pool,
             close_pool,
             get_connection,
+            init_pool,
             release_connection,
         )
 
@@ -54,7 +52,7 @@ def _db():
     except ModuleNotFoundError as e:
         raise SystemExit(
             "Database dependencies are not installed in this Python environment. "
-            "Install poller requirements first (psycopg2-binary, boto3):\n\n"
+            "Install poller requirements first (boto3; SQLite is stdlib):\n\n"
             "  pip install -r poller\\requirements.txt\n"
         ) from e
 
@@ -68,7 +66,7 @@ def _queries():
 def _snapshot_modules():
     try:
         from export.generator import generate_snapshot, get_snapshot_data
-        from export.uploader import upload_snapshot, get_snapshot_url
+        from export.uploader import get_snapshot_url, upload_snapshot
 
         return generate_snapshot, get_snapshot_data, upload_snapshot, get_snapshot_url
     except ModuleNotFoundError as e:
@@ -366,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     _load_dotenv_if_present()
 
     parser = build_parser()

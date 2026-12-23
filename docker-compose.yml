@@ -1,23 +1,7 @@
+# SQLite deployment (app v3.0.0, DB schema v4): no database server. The poller is the sole writer;
+# the dashboard reads over WAL on a shared volume. Back up the volume
+# (or schedule VACUUM INTO snapshots to S3 — see localstack-lab/GOAL.md).
 services:
-
-  postgres:
-    image: postgres:16-alpine
-    container_name: lifecycle-tracker-postgres
-    environment:
-      POSTGRES_DB: ${DB_NAME}
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    restart: unless-stopped
 
   app:
     build:
@@ -26,11 +10,12 @@ services:
     container_name: lifecycle-tracker-app
     env_file:
       - .env
+    environment:
+      DATABASE_PATH: /data/lifecycle.db
+    volumes:
+      - tracker_data:/data
     ports:
       - "5000:5000"
-    depends_on:
-      postgres:
-        condition: service_healthy
     restart: unless-stopped
 
   poller:
@@ -41,15 +26,14 @@ services:
     env_file:
       - .env
     environment:
+      DATABASE_PATH: /data/lifecycle.db
       # Path where app static files are mounted inside the poller container
       STATIC_DIR: /home/appuser/static
     volumes:
+      - tracker_data:/data
       # Mount app static files into poller container for snapshot generation
       - ./app/static:/home/appuser/static:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
     restart: unless-stopped
 
 volumes:
-  postgres_data:
+  tracker_data:

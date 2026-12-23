@@ -5,6 +5,7 @@ pytest configuration and shared fixtures
 import os
 import sys
 from pathlib import Path
+
 import pytest
 
 # Add project root to Python path
@@ -19,11 +20,7 @@ def test_env():
     """Set up test environment variables."""
     os.environ.update(
         {
-            "DB_HOST": "localhost",
-            "DB_PORT": "5432",
-            "DB_NAME": "test_lifecycle_tracker",
-            "DB_USER": "test_user",
-            "DB_PASSWORD": "test_password",
+            "DATABASE_PATH": "/tmp/ci-lifecycle.db",
             "AWS_REGION": "ap-south-1",
             "AWS_ACCOUNT_ID": "123456789012",
             "AWS_ACCESS_KEY_ID": "testing",

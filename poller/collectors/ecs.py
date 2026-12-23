@@ -16,11 +16,12 @@ Internal metadata stored in tags for alert queries:
   - _task_definition_family
 """
 
-from datetime import timezone
+from datetime import UTC
 from decimal import Decimal
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_ec2_cost, estimate_fargate_task_cost
+
+from collectors.base import BaseCollector
 
 
 class ECSCollector(BaseCollector):
@@ -138,14 +139,13 @@ class ECSCollector(BaseCollector):
                 cpu_units=task_cpu,
                 memory_mib=task_memory,
                 start_time=created_at,
-                task_count=max(running_count, 1),
+                task_count=running_count,
             )
         else:
-            estimated_cost = self._estimate_ec2_backing_cost(
-                ecs,
-                cluster_arn,
-                running_task_arns,
-            )
+            # EC2-launch-type backing instances are collected (and charged)
+            # by the EC2 collector — charging a share here double-counts.
+            estimated_cost = Decimal("0")
+            tags["_cost_note"] = "backing EC2 cost counted on EC2 collector rows"
 
         raw = {
             "cluster": {
@@ -384,13 +384,13 @@ class ECSCollector(BaseCollector):
         if dt is None:
             return None
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
 
     def _short_name(self, arn: str, fallback: str) -> str:
         if not arn:
             return fallback
-        return arn.split("/")[-1]
+        return arn.rsplit("/", 1)[-1]
 
     def _chunked(self, items: list, size: int):
         for i in range(0, len(items), size):

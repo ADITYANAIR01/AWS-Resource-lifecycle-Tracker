@@ -13,7 +13,6 @@ Returns counts: alerts_triggered, alerts_resolved
 
 import os
 
-from alerts.rules import ALERT_RULES, _required_tags
 from db.queries import (
     get_open_alert,
     get_open_alerts_by_type,
@@ -26,7 +25,10 @@ from db.queries import (
     run_alert_query,
 )
 from notifier.sns import send_alert, send_resolution
+from notifier.webhook import send_webhook_alert, send_webhook_resolution
 from utils.logger import get_logger
+
+from alerts.rules import ALERT_RULES, _required_tags
 
 logger = get_logger("poller.alerts.evaluator")
 
@@ -96,7 +98,8 @@ def _evaluate_rule(conn, rule: dict) -> tuple:
 
         # Build set of resource keys currently matching the rule
         matching_keys = {
-            (row["resource_id"], row["resource_type"]) for row in matching_rows
+            (row.get("account_id"), row.get("region"), row["resource_id"], row["resource_type"])
+            for row in matching_rows
         }
 
         # Insert new alerts for resources not already alerted
@@ -105,7 +108,10 @@ def _evaluate_rule(conn, rule: dict) -> tuple:
             resource_type = row["resource_type"]
 
             # Deduplication check — skip if open alert already exists
-            existing = get_open_alert(conn, resource_id, resource_type, alert_type)
+            existing = get_open_alert(
+                conn, resource_id, resource_type, alert_type,
+                account_id=row.get("account_id"), region=row.get("region"),
+            )
             if existing:
                 continue
 
@@ -117,6 +123,8 @@ def _evaluate_rule(conn, rule: dict) -> tuple:
                 alert_type=alert_type,
                 severity=severity,
                 message=message,
+                account_id=row.get("account_id", ""),
+                region=row.get("region", ""),
             )
             triggered += 1
             logger.info(
@@ -128,7 +136,7 @@ def _evaluate_rule(conn, rule: dict) -> tuple:
         # Auto-resolve: find open alerts for this rule that no longer match
         open_alerts = get_open_alerts_by_type(conn, alert_type)
         for alert in open_alerts:
-            key = (alert["resource_id"], alert["resource_type"])
+            key = (alert.get("account_id"), alert.get("region"), alert["resource_id"], alert["resource_type"])
             if key not in matching_keys:
                 resolve_alert(conn, alert["id"])
                 resolved += 1
@@ -169,17 +177,18 @@ def _evaluate_tag_rules(conn) -> tuple:
     # Snapshots don't typically carry meaningful tags in this tracker.
     skip_types = ("ebs_snapshot", "rds_snapshot")
 
-    query = """
+    skip_placeholders = ", ".join("?" for _ in skip_types)
+    query = f"""
         SELECT resource_id, resource_type, resource_name,
                account_id, region
         FROM resources
-        WHERE is_active = TRUE
-          AND NOT (resource_type = ANY(%s))
+        WHERE is_active = 1
+          AND resource_type NOT IN ({skip_placeholders})
           AND (
                 tags IS NULL
-             OR tags = '{}'::jsonb
-             OR NOT (tags ? %s)
-             OR COALESCE(NULLIF(tags->>%s, ''), '') = ''
+             OR tags = '{{}}'
+             OR json_extract(tags, '$.' || ?) IS NULL
+             OR COALESCE(json_extract(tags, '$.' || ?), '') = ''
           )
     """
 
@@ -191,17 +200,21 @@ def _evaluate_tag_rules(conn) -> tuple:
         severity = "info"
 
         try:
-            params = (list(skip_types), tag_key, tag_key)
+            params = (*skip_types, tag_key, tag_key)
             matching_rows = run_alert_query(conn, query, params)
             matching_keys = {
-                (row["resource_id"], row["resource_type"]) for row in matching_rows
+                (row.get("account_id"), row.get("region"), row["resource_id"], row["resource_type"])
+                for row in matching_rows
             }
 
             for row in matching_rows:
                 resource_id = row["resource_id"]
                 resource_type = row["resource_type"]
 
-                existing = get_open_alert(conn, resource_id, resource_type, alert_type)
+                existing = get_open_alert(
+                    conn, resource_id, resource_type, alert_type,
+                    account_id=row.get("account_id"), region=row.get("region"),
+                )
                 if existing:
                     continue
 
@@ -217,12 +230,14 @@ def _evaluate_tag_rules(conn) -> tuple:
                     alert_type=alert_type,
                     severity=severity,
                     message=message,
+                    account_id=row.get("account_id", ""),
+                    region=row.get("region", ""),
                 )
                 total_triggered += 1
 
             open_alerts = get_open_alerts_by_type(conn, alert_type)
             for alert in open_alerts:
-                key = (alert["resource_id"], alert["resource_type"])
+                key = (alert.get("account_id"), alert.get("region"), alert["resource_id"], alert["resource_type"])
                 if key not in matching_keys:
                     resolve_alert(conn, alert["id"])
                     total_resolved += 1
@@ -252,6 +267,9 @@ def _send_new_alert_notifications(conn) -> None:
         sent = send_alert(alert)
         if sent:
             mark_alert_notified(conn, alert["id"])
+        # Webhook is a best-effort mirror of SNS — its result never
+        # affects the notified flag (SNS drives notification semantics).
+        send_webhook_alert(alert)
 
 
 def _send_resolution_notifications(conn) -> None:
@@ -264,3 +282,6 @@ def _send_resolution_notifications(conn) -> None:
         sent = send_resolution(alert)
         if sent:
             mark_resolution_notified(conn, alert["id"])
+        # Webhook is a best-effort mirror of SNS — its result never
+        # affects the resolution-notified flag.
+        send_webhook_resolution(alert)

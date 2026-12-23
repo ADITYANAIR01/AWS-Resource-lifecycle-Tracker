@@ -1,8 +1,12 @@
-from flask import Blueprint, jsonify, render_template, request
-from psycopg2.extras import RealDictCursor
+import logging
+
 from db.connection import get_connection
+from db.connection import iso_or_none as _iso
+from flask import Blueprint, jsonify, render_template, request
 
 alerts_bp = Blueprint("alerts", __name__)
+
+logger = logging.getLogger(__name__)
 PAGE_SIZE = 100
 
 
@@ -19,20 +23,23 @@ def list_alerts():
         filter_severity = request.args.get("severity")
         filter_type = request.args.get("type")
         filter_status = request.args.get("status", "active")
-        page = max(1, int(request.args.get("page", 1)))
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
         offset = (page - 1) * PAGE_SIZE
 
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with conn.cursor() as cur:
             # Parameterized query with NULL-check pattern - no dynamic SQL construction
             cur.execute(
                 """
                 SELECT COUNT(*) as total FROM alerts a
-                WHERE (%s IS NULL OR a.severity = %s)
-                  AND (%s IS NULL OR a.alert_type = %s)
-                  AND (CASE %s
+                WHERE (? IS NULL OR a.severity = ?)
+                  AND (? IS NULL OR a.alert_type = ?)
+                  AND (CASE ?
                        WHEN 'active' THEN a.resolved_at IS NULL
                        WHEN 'resolved' THEN a.resolved_at IS NOT NULL
-                       ELSE TRUE END)
+                       ELSE 1 END)
             """,
                 [
                     filter_severity,
@@ -54,14 +61,14 @@ def list_alerts():
                 LEFT JOIN resources r
                     ON  a.resource_id   = r.resource_id
                     AND a.resource_type = r.resource_type
-                WHERE (%s IS NULL OR a.severity = %s)
-                  AND (%s IS NULL OR a.alert_type = %s)
-                  AND (CASE %s
+                WHERE (? IS NULL OR a.severity = ?)
+                  AND (? IS NULL OR a.alert_type = ?)
+                  AND (CASE ?
                        WHEN 'active' THEN a.resolved_at IS NULL
                        WHEN 'resolved' THEN a.resolved_at IS NOT NULL
-                       ELSE TRUE END)
+                       ELSE 1 END)
                 ORDER BY a.triggered_at DESC
-                LIMIT %s OFFSET %s
+                LIMIT ? OFFSET ?
             """,
                 [
                     filter_severity,
@@ -77,9 +84,11 @@ def list_alerts():
             for row in cur.fetchall():
                 d = dict(row)
                 if d.get("triggered_at"):
-                    d["triggered_at"] = d["triggered_at"].isoformat()
+                    d["triggered_at"] = _iso(d["triggered_at"])
                 if d.get("resolved_at"):
-                    d["resolved_at"] = d["resolved_at"].isoformat()
+                    d["resolved_at"] = _iso(d["resolved_at"])
+                if d.get("acknowledged") is not None:
+                    d["acknowledged"] = bool(d["acknowledged"])
                 rows.append(d)
 
         return jsonify(
@@ -91,8 +100,9 @@ def list_alerts():
                 "pages": max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE),
             }
         )
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("API error")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 @alerts_bp.route("/api/alerts/<int:alert_id>/acknowledge", methods=["POST"])
@@ -102,8 +112,8 @@ def acknowledge_alert(alert_id):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE alerts SET acknowledged = TRUE
-                WHERE id = %s AND acknowledged = FALSE
+                UPDATE alerts SET acknowledged = 1
+                WHERE id = ? AND acknowledged = 0
             """,
                 (alert_id,),
             )
@@ -118,5 +128,6 @@ def acknowledge_alert(alert_id):
                 404,
             )
         return jsonify({"success": True, "alert_id": alert_id})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("API error")
+        return jsonify({"error": "Internal server error"}), 500

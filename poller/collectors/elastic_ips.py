@@ -11,8 +11,9 @@ Note: Elastic IPs have no creation timestamp in the AWS API.
 created_at is stored as None.
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_elastic_ip_cost
+
+from collectors.base import BaseCollector
 
 
 class ElasticIPCollector(BaseCollector):

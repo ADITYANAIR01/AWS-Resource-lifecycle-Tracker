@@ -9,7 +9,7 @@ Internal metadata stored in tags for alerting/analytics:
   - _status
 """
 
-from datetime import timezone
+from datetime import UTC
 from decimal import Decimal
 
 from collectors.base import BaseCollector
@@ -97,5 +97,5 @@ class CloudFrontCollector(BaseCollector):
         if dt is None:
             return None
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)

@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  AWS Resource Lifecycle Tracker v2.1.0 - Cost-Optimised Scheduled Mode
-  Polls twice a week (Mon + Thu). EC2 and RDS auto-stop after each poll.
+  AWS Resource Lifecycle Tracker v3.0.0 - Cost-Optimised Scheduled Mode
+  Polls twice a week (Mon + Thu). EC2 auto-stops after each poll (SQLite on EBS persists).
   Elastic IP keeps dashboard URL stable across stop/start cycles.
   CloudFront SnapshotURL always accessible between polls.
   Estimated cost after free tier: ~$0.60/month (vs $23/month always-on).
@@ -15,9 +15,12 @@ Metadata:
         Parameters:
           - AccountId
           - AlertEmail
-          - DBPassword
           - DashboardPassword
           - EC2KeyPairName
+      - Label:
+          default: "Security"
+        Parameters:
+          - OperatorIpCidr
       - Label:
           default: "2. Poll Schedule (twice weekly)"
         Parameters:
@@ -52,8 +55,6 @@ Metadata:
           default: "Your AWS Account ID (12 digits)"
       AlertEmail:
           default: "Alert Email Address"
-      DBPassword:
-          default: "Database Password"
       DashboardPassword:
           default: "Dashboard Login Password"
       EC2KeyPairName:
@@ -72,6 +73,8 @@ Metadata:
           default: "Retain Data on Stack Delete"
       ExistingIAMRoleName:
           default: "Existing IAM Role (optional)"
+      OperatorIpCidr:
+          default: "Your IP / VPN CIDR (SSH + Dashboard access)"
 
 Parameters:
 
@@ -91,17 +94,6 @@ Parameters:
       You MUST click the AWS confirmation link sent to this address.
     AllowedPattern: "^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$"
     ConstraintDescription: "Must be a valid email address."
-
-  DBPassword:
-    Type: String
-    NoEcho: true
-    MinLength: 8
-    MaxLength: 41
-    Description: >
-      RDS password. 8-41 chars. Letters, numbers and: ! # $ % ^ & * - _ = +
-      Do NOT use: @ / " spaces (RDS rejects these).
-    AllowedPattern: "^[a-zA-Z0-9!#$%^&*\\-_=+]+$"
-    ConstraintDescription: "8-41 chars. Letters, numbers and: ! # $ % ^ & * - _ = +"
 
   DashboardPassword:
     Type: String
@@ -204,7 +196,7 @@ Parameters:
     Default: "true"
     AllowedValues: ["true", "false"]
     Description: >
-      true: S3 bucket kept + RDS final snapshot on stack delete (recommended).
+      true: S3 bucket kept on stack delete (recommended).
       false: Everything deleted on stack delete.
 
   ExistingIAMRoleName:
@@ -284,26 +276,6 @@ Resources:
         - Key: Name
           Value: lifecycle-tracker-public-2
 
-  PrivateSubnet1:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      CidrBlock: "10.0.3.0/24"
-      AvailabilityZone: !Select [0, !GetAZs ""]
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-private-1
-
-  PrivateSubnet2:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      CidrBlock: "10.0.4.0/24"
-      AvailabilityZone: !Select [1, !GetAZs ""]
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-private-2
-
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -380,24 +352,8 @@ Resources:
         - Key: Name
           Value: lifecycle-tracker-ec2-sg
 
-  RDSSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: !Sub "lifecycle-tracker-rds-${AWS::StackName}"
-      GroupDescription: RDS PostgreSQL private access
-      VpcId: !Ref VPC
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 5432
-          ToPort: 5432
-          SourceSecurityGroupId: !Ref EC2SecurityGroup
-          Description: "PostgreSQL from EC2"
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-rds-sg
-
   # ==========================================================================
-  # IAM - includes self-stop permissions for EC2 + RDS
+  # IAM - includes self-stop permission for EC2 (scheduled mode)
   # ==========================================================================
 
   LifecycleTrackerRole:
@@ -448,14 +404,12 @@ Resources:
                 Condition:
                   StringEquals:
                     "ec2:ResourceTag/Stack": !Ref AWS::StackName
-              - Sid: RDSReadStartStop
+              - Sid: RDSReadOnly
                 Effect: Allow
                 Action:
                   - rds:DescribeDBInstances
                   - rds:DescribeDBSnapshots
                   - rds:ListTagsForResource
-                  - rds:StopDBInstance
-                  - rds:StartDBInstance
                 Resource: "*"
               - Sid: S3ReadOnly
                 Effect: Allow
@@ -512,16 +466,39 @@ Resources:
                 Action:
                   - tag:GetResources
                 Resource: "*"
+              - Sid: V2CollectorsAndFindingsReadOnly
+                Effect: Allow
+                Action:
+                  - lambda:ListFunctions
+                  - lambda:ListTags
+                  - dynamodb:ListTables
+                  - dynamodb:DescribeTable
+                  - dynamodb:ListTagsOfResource
+                  - kms:ListKeys
+                  - kms:DescribeKey
+                  - kms:ListResourceTags
+                  - sqs:ListQueues
+                  - sqs:GetQueueAttributes
+                  - sqs:ListQueueTags
+                  - s3:GetBucketAcl
+                  - s3:GetBucketEncryption
+                  - s3:GetBucketVersioning
+                  - s3:GetBucketPolicy
+                  - s3:GetPublicAccessBlock
+                  - ce:GetCostAndUsage
+                Resource: "*"
+              - Sid: RemediationActions
+                Effect: Allow
+                Action:
+                  - ec2:StopInstances
+                  - ec2:DeleteVolume
+                  - ec2:ReleaseAddress
+                Resource: "*"
               - Sid: SNSPublish
                 Effect: Allow
                 Action:
                   - sns:Publish
                 Resource: !Ref AlertsTopic
-              - Sid: SecretsManagerRead
-                Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                Resource: !Ref DBSecret
               - Sid: S3SnapshotsWrite
                 Effect: Allow
                 Action:
@@ -576,62 +553,6 @@ Resources:
                 Condition:
                   StringEquals:
                     "ec2:ResourceTag/Stack": !Ref AWS::StackName
-
-  # ==========================================================================
-  # SECRETS MANAGER
-  # ==========================================================================
-
-  DBSecret:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Name: !Sub "lifecycle-tracker-db-${AWS::StackName}"
-      Description: RDS credentials for lifecycle tracker
-      SecretString: !Sub |
-        {"username":"trackeradmin","password":"${DBPassword}"}
-      Tags:
-        - Key: Stack
-          Value: !Ref AWS::StackName
-
-  # ==========================================================================
-  # RDS
-  # ==========================================================================
-
-  DBSubnetGroup:
-    Type: AWS::RDS::DBSubnetGroup
-    Properties:
-      DBSubnetGroupName: !Sub "lifecycle-tracker-${AWS::StackName}"
-      DBSubnetGroupDescription: Private subnets for lifecycle tracker RDS
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-
-  RDSInstance:
-    Type: AWS::RDS::DBInstance
-    DependsOn: DBSecret
-    DeletionPolicy: !If [RetainData, Snapshot, Delete]
-    UpdateReplacePolicy: Snapshot
-    Properties:
-      DBInstanceIdentifier: !Sub "lifecycle-tracker-db-${AWS::StackName}"
-      DBInstanceClass: db.t3.micro
-      Engine: postgres
-      EngineVersion: "16"
-      MasterUsername: trackeradmin
-      MasterUserPassword: !Ref DBPassword
-      DBName: lifecycle_tracker
-      AllocatedStorage: "20"
-      StorageType: gp2
-      MultiAZ: false
-      PubliclyAccessible: false
-      VPCSecurityGroups:
-        - !Ref RDSSecurityGroup
-      DBSubnetGroupName: !Ref DBSubnetGroup
-      BackupRetentionPeriod: 0
-      DeletionProtection: false
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-db
-        - Key: Stack
-          Value: !Ref AWS::StackName
 
   # ==========================================================================
   # SNS
@@ -691,6 +612,10 @@ Resources:
             Status: Enabled
             Prefix: data/
             ExpirationInDays: 90
+          - Id: cleanup-backups
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 30
       Tags:
         - Key: Name
           Value: lifecycle-tracker-snapshots
@@ -709,7 +634,10 @@ Resources:
             Principal:
               Service: cloudfront.amazonaws.com
             Action: s3:GetObject
-            Resource: !Sub "${SnapshotBucket.Arn}/*"
+            Resource:
+              - !Sub "${SnapshotBucket.Arn}/latest/*"
+              - !Sub "${SnapshotBucket.Arn}/archive/*"
+              - !Sub "${SnapshotBucket.Arn}/data/*"
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub
@@ -810,8 +738,6 @@ Resources:
   EC2Instance:
     Type: AWS::EC2::Instance
     DependsOn:
-      - RDSInstance
-      - DBSecret
       - AlertsTopic
       - SnapshotBucket
       - CloudFrontDistribution
@@ -881,7 +807,6 @@ Resources:
               docker.io \
               docker-compose-v2 \
               git \
-              postgresql-client \
               unzip \
               curl \
               python3
@@ -912,29 +837,11 @@ Resources:
             chown -R ubuntu:ubuntu .
             echo "Repository cloned"
 
-            # -- Step 5: Fetch DB password --
-            echo "--- Fetching credentials ---"
-            DB_PASSWORD=$(aws secretsmanager get-secret-value \
-              --secret-id "${DBSecret}" \
-              --region "${AWS::Region}" \
-              --query SecretString \
-              --output text | python3 -c "import sys,json; print(json.load(sys.stdin)['password'])")
-
-            if [ -z "$DB_PASSWORD" ]; then
-              echo "ERROR: DB_PASSWORD empty"
-              signal_cfn FAILURE
-              exit 1
-            fi
-            echo "Credentials fetched"
 
             # -- Step 6: Write .env --
             echo "--- Writing .env ---"
             cat > /home/ubuntu/aws-resource-lifecycle-tracker/.env << ENVEOF
-            DB_HOST=${RDSInstance.Endpoint.Address}
-            DB_PORT=5432
-            DB_NAME=lifecycle_tracker
-            DB_USER=trackeradmin
-            DB_PASSWORD=${!DB_PASSWORD}
+            DATABASE_PATH=/data/lifecycle.db
             AWS_REGION=${AWS::Region}
             AWS_ACCOUNT_ID=${AccountId}
             SNS_TOPIC_ARN=${AlertsTopic}
@@ -956,34 +863,7 @@ Resources:
             sed -i 's/^            //' /home/ubuntu/aws-resource-lifecycle-tracker/.env
             echo ".env written"
 
-            # -- Step 7: Wait for RDS --
-            echo "--- Waiting for RDS ---"
-            for i in $(seq 1 30); do
-              if PGPASSWORD="${!DB_PASSWORD}" psql \
-                -h "${RDSInstance.Endpoint.Address}" \
-                -U trackeradmin \
-                -d lifecycle_tracker \
-                -c "SELECT 1" > /dev/null 2>&1; then
-                echo "RDS ready after ${!i} attempt(s)"
-                break
-              fi
-              if [ "${!i}" -eq 30 ]; then
-                echo "ERROR: RDS not ready after 30 attempts"
-                signal_cfn FAILURE
-                exit 1
-              fi
-              echo "  Attempt ${!i}/30 - waiting 10s..."
-              sleep 10
-            done
-
-            # -- Step 8: Apply schema --
-            echo "--- Applying schema ---"
-            PGPASSWORD="${!DB_PASSWORD}" psql \
-              -h "${RDSInstance.Endpoint.Address}" \
-              -U trackeradmin \
-              -d lifecycle_tracker \
-              -f /home/ubuntu/aws-resource-lifecycle-tracker/db/schema.sql
-            echo "Schema applied"
+            # -- Step 8: SQLite schema is auto-created on app/poller startup --
 
             # -- Step 9: Start containers --
             echo "--- Starting containers ---"
@@ -1004,7 +884,7 @@ Resources:
 
             # -- Step 11: Install poll-and-stop service --
             # This service runs on every subsequent boot.
-            # It waits for the poll + snapshot to complete, then stops RDS and EC2.
+            # It waits for the poll + snapshot to complete, then stops EC2.
             # It does NOT run on this first boot (flag file check).
             echo "--- Installing poll-and-stop service ---"
             mkdir -p /var/lib/lifecycle-tracker
@@ -1023,7 +903,7 @@ Resources:
 
             cd /home/ubuntu/aws-resource-lifecycle-tracker
 
-            # Get metadata via IMDSv2 early - needed for RDS start
+            # Get metadata via IMDSv2 early
             TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" \
               -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
             REGION=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
@@ -1031,46 +911,6 @@ Resources:
             INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
               http://169.254.169.254/latest/meta-data/instance-id)
             echo "Region: $REGION | Instance: $INSTANCE_ID"
-
-            # Start RDS - it was stopped after the last poll cycle
-            DB_HOST=$(grep -E "^DB_HOST=" .env | cut -d= -f2)
-            DB_PASS=$(grep -E "^DB_PASSWORD=" .env | cut -d= -f2)
-            DB_ID=$(aws rds describe-db-instances \
-              --region "$REGION" \
-              --query "DBInstances[?contains(DBInstanceIdentifier,'lifecycle-tracker-db')].DBInstanceIdentifier" \
-              --output text)
-
-            if [ -n "$DB_ID" ]; then
-              DB_STATUS=$(aws rds describe-db-instances \
-                --db-instance-identifier "$DB_ID" \
-                --region "$REGION" \
-                --query "DBInstances[0].DBInstanceStatus" \
-                --output text)
-              echo "RDS current status: $DB_STATUS"
-              if [ "$DB_STATUS" = "stopped" ]; then
-                echo "Starting RDS: $DB_ID"
-                aws rds start-db-instance \
-                  --db-instance-identifier "$DB_ID" \
-                  --region "$REGION" \
-                  && echo "RDS start initiated" \
-                  || echo "RDS start failed"
-              else
-                echo "RDS already in state: $DB_STATUS - skipping start"
-              fi
-            else
-              echo "WARNING: RDS instance not found"
-            fi
-
-            # Wait for RDS to become available (starting takes 3-5 min)
-            echo "Waiting for RDS..."
-            for i in $(seq 1 40); do
-              if PGPASSWORD="$DB_PASS" psql -h "$DB_HOST" -U trackeradmin -d lifecycle_tracker -c "SELECT 1" > /dev/null 2>&1; then
-                echo "RDS ready after $i attempt(s)"
-                break
-              fi
-              echo "  Attempt $i/40 - waiting 15s..."
-              sleep 15
-            done
 
             # Wait for app to be healthy
             echo "Waiting for dashboard..."
@@ -1101,18 +941,6 @@ Resources:
 
             # Extra buffer for S3 upload to finish
             sleep 30
-            echo "Stopping RDS..."
-
-            if [ -n "$DB_ID" ]; then
-              aws rds stop-db-instance \
-                --db-instance-identifier "$DB_ID" \
-                --region "$REGION" \
-                && echo "RDS stop initiated: $DB_ID" \
-                || echo "RDS stop failed (may already be stopped)"
-            else
-              echo "RDS instance not found - skipping stop"
-            fi
-
             # Brief pause before EC2 stop
             sleep 10
 
@@ -1128,7 +956,7 @@ Resources:
 
             cat > /etc/systemd/system/poll-and-stop.service << 'SVCEOF'
             [Unit]
-            Description=Run poll cycle then stop EC2 and RDS
+            Description=Run poll cycle then stop EC2
             After=docker.service network-online.target
             Wants=docker.service network-online.target
 
@@ -1197,7 +1025,7 @@ Outputs:
 
   PollScheduleSummary:
     Description: >
-      Automatic poll schedule. EC2 starts, polls, then stops itself and RDS.
+      Automatic poll schedule. EC2 starts, polls, then stops itself.
       Schedule 1 (Monday): see ScheduleExpression1 parameter.
       Schedule 2 (Thursday): see ScheduleExpression2 parameter.
       To change schedule: EventBridge -> Schedules -> find lifecycle-tracker-schedule*.
@@ -1206,7 +1034,7 @@ Outputs:
   CostSummary:
     Description: >
       Estimated monthly cost (after free tier, 2 polls/week ~17 hrs/month):
-      EC2 t3.micro: ~$0.20/month | RDS db.t3.micro: ~$0.34/month | Total: ~$0.54/month.
+      EC2 t3.micro: ~$0.20/month | SQLite on existing EBS: $0 | Total: ~$0.20/month + EBS/EIP/storage.
       Compare: always-on would cost ~$23/month. Savings: ~96%.
     Value: "~$0.54/month after free tier (2 polls/week)"
 
@@ -1215,10 +1043,6 @@ Outputs:
       S3 snapshot bucket. RETAINED on stack delete if RetainDataOnDelete=true.
       To fully clean up: S3 console -> empty -> delete this bucket after stack delete.
     Value: !Ref SnapshotBucket
-
-  RDSEndpoint:
-    Description: RDS PostgreSQL endpoint.
-    Value: !GetAtt RDSInstance.Endpoint.Address
 
   SNSTopicARN:
     Description: SNS topic ARN for alert emails.
@@ -1229,7 +1053,6 @@ Outputs:
       TO DELETE EVERYTHING: CloudFormation -> delete this stack.
       If RetainDataOnDelete=true (default) also manually delete:
       1. S3 bucket in SnapshotBucketName output (S3 -> empty -> delete)
-      2. RDS snapshot (RDS -> Snapshots -> find stack name -> delete)
       3. Elastic IP (EC2 -> Elastic IPs -> release)
     Value: "See description."
     

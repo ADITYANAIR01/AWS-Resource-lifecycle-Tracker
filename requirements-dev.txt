@@ -2,9 +2,12 @@
 # Install: pip install -r requirements-dev.txt
 
 # Code Quality
-black==24.3.0
-flake8==7.0.0
+black>=25.0
+ruff>=0.11
 
-# Testing (optional - only needed if writing pytest tests)
-pytest==8.1.1
-pytest-mock==3.14.0
+# Testing (only needed if writing/running pytest tests)
+pytest==9.2.0
+pytest-mock>=3.14.0
+
+# Security audit (CI gate: pip-audit -r requirements.txt)
+pip-audit>=2.7

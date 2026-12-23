@@ -7,6 +7,9 @@ const TYPE_COLORS = {
   iam_user:'#fbbf24', cloudwatch_alarm:'#f87171', rds_snapshot:'#c084fc',
   ecs:'#8b5cf6', eks:'#6366f1', cloudfront:'#ec4899',
   load_balancer:'#22d3ee', nat_gateway:'#f59e0b',
+  vpc:'#0ea5e9', subnet:'#4ade80', route_table:'#fb7185',
+  internet_gateway:'#14b8a6', vpc_endpoint:'#d946ef',
+  lambda:'#facc15', dynamodb:'#38bdf8', kms:'#e879f9', sqs:'#fb923c',
 };
 
 const TYPE_LABELS = {
@@ -16,7 +19,63 @@ const TYPE_LABELS = {
   iam_user:'IAM Users', cloudwatch_alarm:'CloudWatch Alarms', rds_snapshot:'RDS Snapshots',
   ecs:'ECS Services', eks:'EKS Clusters', cloudfront:'CloudFront Distributions',
   load_balancer:'Load Balancers', nat_gateway:'NAT Gateways',
+  vpc:'VPCs', subnet:'Subnets', route_table:'Route Tables',
+  internet_gateway:'Internet Gateways', vpc_endpoint:'VPC Endpoints',
+  lambda:'Lambda Functions', dynamodb:'DynamoDB Tables', kms:'KMS Keys', sqs:'SQS Queues',
 };
+
+async function loadGrouping() {
+  const select = document.getElementById('group-by-tag');
+  const container = document.getElementById('grouping-bars');
+  if (!select || !container) return;
+
+  const key = select.value || 'Owner';
+  container.innerHTML = '<div style="color:var(--text-dim);font-size:0.8rem">Loading...</div>';
+
+  const data = await apiFetch(`/api/stats/by-tag?key=${encodeURIComponent(key)}`);
+  if (!data) {
+    container.innerHTML = '<div style="color:var(--text-dim);font-size:0.8rem">Unable to load tag groups.</div>';
+    return;
+  }
+
+  const groups = Array.isArray(data.groups) ? data.groups : [];
+  if (groups.length === 0) {
+    container.innerHTML = '<div style="color:var(--text-dim);font-size:0.8rem">No resources found for this tag.</div>';
+    return;
+  }
+
+  const maxRunRate = groups.reduce((max, group) => {
+    const value = parseFloat(group.run_rate_usd);
+    return Number.isFinite(value) && value > max ? value : max;
+  }, 0);
+
+  container.innerHTML = groups.map((group, i) => {
+    const label = group.tag == null || group.tag === '' ? '(none)' : String(group.tag);
+    const countValue = Number(group.count);
+    const count = Number.isFinite(countValue) ? countValue : 0;
+    const runRateValue = parseFloat(group.run_rate_usd);
+    const runRate = Number.isFinite(runRateValue) ? runRateValue : 0;
+    const pct = maxRunRate > 0
+      ? Math.max(0, Math.min(100, Math.round((runRate / maxRunRate) * 100)))
+      : 0;
+    const runRateText = `$${runRate.toFixed(2)}`;
+
+    return `
+      <div class="resource-bar-row" style="animation:fadeInUp 0.3s ease forwards;animation-delay:${i * 0.05}s">
+        <span class="bar-label" style="color:#60a5fa" title="${esc(label)}">${esc(label)}</span>
+        <div class="bar-track">
+          <div class="bar-fill" data-pct="${pct}"
+               style="background:linear-gradient(90deg,#60a5fa,#60a5fa88)"></div>
+        </div>
+        <span class="bar-count">${esc(String(count))}</span>
+        <span style="font-size:0.72rem;color:var(--text-secondary);white-space:nowrap;flex-shrink:0">${esc(runRateText)}</span>
+      </div>`;
+  }).join('');
+
+  requestAnimationFrame(() => {
+    container.querySelectorAll('.bar-fill').forEach(el => { el.style.width = el.dataset.pct + '%'; });
+  });
+}
 
 async function loadOverview() {
   const data = await apiFetch('/api/overview');
@@ -114,3 +173,9 @@ async function loadOverview() {
 }
 
 document.addEventListener('DOMContentLoaded', loadOverview);
+
+document.addEventListener('DOMContentLoaded', () => {
+  const groupSelect = document.getElementById('group-by-tag');
+  if (groupSelect) groupSelect.addEventListener('change', loadGrouping);
+  loadGrouping();
+});

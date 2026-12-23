@@ -12,8 +12,9 @@ Cost model (ap-south-1 on-demand approximations):
 See utils.cost.estimate_vpc_endpoint_cost.
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_vpc_endpoint_cost
+
+from collectors.base import BaseCollector
 
 
 class VPCEndpointCollector(BaseCollector):

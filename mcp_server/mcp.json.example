@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "awslabs.core-mcp-server": {
+      "command": "uvx",
+      "args": ["awslabs.core-mcp-server@latest"],
+      "env": {
+        "AWS_PROFILE": "tracker-readonly",
+        "AWS_REGION": "ap-south-1",
+        "FASTMCP_LOG_LEVEL": "ERROR"
+      },
+      "disabled": false,
+      "autoApprove": []
+    },
+    "awslabs.cost-explorer-mcp-server": {
+      "command": "uvx",
+      "args": ["awslabs.cost-explorer-mcp-server@latest"],
+      "env": {
+        "AWS_PROFILE": "tracker-readonly",
+        "AWS_REGION": "ap-south-1",
+        "FASTMCP_LOG_LEVEL": "ERROR"
+      },
+      "disabled": false,
+      "autoApprove": []
+    },
+    "aws-resource-lifecycle-tracker": {
+      "command": "python3",
+      "args": ["/ABSOLUTE/PATH/TO/AWS-Resource-lifecycle-Tracker/mcp_server/server.py"],
+      "env": {
+        "DATABASE_PATH": "/absolute/path/to/lifecycle.db"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}

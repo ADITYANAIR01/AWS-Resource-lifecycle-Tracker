@@ -11,11 +11,12 @@ Internal metadata stored in tags for alerting/analytics:
   - _desired_nodes_total
 """
 
-from datetime import timezone
+from datetime import UTC
 from decimal import Decimal
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_eks_cluster_cost, estimate_eks_nodegroup_cost
+
+from collectors.base import BaseCollector
 
 
 class EKSCollector(BaseCollector):
@@ -167,5 +168,5 @@ class EKSCollector(BaseCollector):
         if dt is None:
             return None
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)

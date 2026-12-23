@@ -18,6 +18,8 @@ Security groups have no creation timestamp in the AWS API.
 created_at is stored as None.
 """
 
+from __future__ import annotations
+
 from collectors.base import BaseCollector
 
 
@@ -60,6 +62,10 @@ class SecurityGroupCollector(BaseCollector):
                     tags = self._extract_tags(tags_raw)
                     name = self._extract_name(tags_raw, sg_name)
 
+                    world_open_ports = self._world_open_ports(sg)
+                    if world_open_ports:
+                        tags["_world_open_ports"] = "," + ",".join(world_open_ports) + ","
+
                     # Default SG cannot be deleted — mark as in-use always
                     if sg_name == "default":
                         state = "in-use"
@@ -77,6 +83,7 @@ class SecurityGroupCollector(BaseCollector):
                             "created_at": None,
                             "tags": tags,
                             "estimated_cost_usd": 0,
+                            "is_public": 1 if world_open_ports else 0,
                             "raw_api_response": sg,
                         }
                     )
@@ -118,3 +125,20 @@ class SecurityGroupCollector(BaseCollector):
             )
             return None
         return in_use
+
+    def _world_open_ports(self, sg: dict) -> list:
+        """Port labels reachable from 0.0.0.0/0 or ::/0 in ingress rules."""
+        ports = []
+        for perm in sg.get("IpPermissions", []) or []:
+            world = any(r.get("CidrIp") == "0.0.0.0/0" for r in perm.get("IpRanges", []) or []) or \
+                    any(r.get("CidrIpv6") == "::/0" for r in perm.get("Ipv6Ranges", []) or [])
+            if not world:
+                continue
+            lo, hi = perm.get("FromPort"), perm.get("ToPort")
+            if lo is None:
+                ports.append("all")
+            elif lo == hi:
+                ports.append(str(lo))
+            else:
+                ports.append(f"{lo}-{hi}")
+        return ports

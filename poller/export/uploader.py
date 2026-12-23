@@ -14,11 +14,10 @@ Never raises — upload failures are logged but never crash the poll cycle.
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
-
 from utils.logger import get_logger
 
 logger = get_logger("poller.export.uploader")
@@ -63,7 +62,7 @@ def upload_snapshot(pages: dict, snapshot_data: dict) -> bool:
         return False
 
     client = _get_client()
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
     errors = []
 
     # Upload HTML pages
@@ -148,12 +147,11 @@ def get_snapshot_url() -> str:
         return ""
     try:
         client = _get_client()
-        url = client.generate_presigned_url(
+        return client.generate_presigned_url(
             "get_object",
             Params={"Bucket": bucket, "Key": "latest/index.html"},
             ExpiresIn=86400,  # 24 hours
         )
-        return url
     except Exception as e:
         logger.warning(f"Could not generate pre-signed URL: {e}")
         return ""

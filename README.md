@@ -17,7 +17,8 @@
 ## Features
 
 - Unified dashboard for all AWS resources
-- Cost tracking and resource age insights
+- Cost tracking (estimated monthly run-rate) and resource age insights
+- Security findings: public S3 buckets, sensitive ports open to the internet, unencrypted EBS/RDS, old IAM access keys
 - Automated alerts for forgotten or risky resources
 - Scheduled or always-on deployment options
 - Export to S3 for offline viewing
@@ -35,7 +36,7 @@
 
 - AWS account with sufficient read-only permissions
 - Docker & Docker Compose
-- Python 3.8+
+- Python 3.15+
 - (For deployment) Ability to launch CloudFormation stacks
 
 ---
@@ -78,8 +79,12 @@ A self-hosted tool that monitors your AWS account and gives you a unified view o
 | Route Tables | `describe_route_tables` | $0; main/associated/unassociated derived from associations |
 | Internet Gateways | `describe_internet_gateways` | $0; attached/detached derived from VPC attachments |
 | VPC Endpoints | `describe_vpc_endpoints` | Gateway type $0; Interface/GWLB ~$0.01/hr baseline, no data-processing $/GB |
+| Lambda Functions | `list_functions` + `list_tags` | $0 run-rate (usage-based requests/GB-s not modelled) |
+| DynamoDB Tables | `list_tables` + `describe_table` | $0 run-rate (usage-based, not modelled) |
+| KMS Keys | `list_keys` + `describe_key` | $1/key-month; AWS-managed keys skipped |
+| SQS Queues | `list_queues` + `get_queue_attributes` | $0 run-rate (usage-based, not modelled) |
 
-> All cost figures are directional on-demand approximations (ap-south-1). They exclude data transfer, Reserved Instances / Savings Plans, Spot pricing, and free-tier credits. Always confirm in AWS Cost Explorer.
+> All cost figures are estimated monthly run-rates at directional on-demand approximations (ap-south-1). They exclude data transfer, Reserved Instances / Savings Plans, Spot pricing, and free-tier credits. Always confirm in AWS Cost Explorer.
 
 ---
 
@@ -89,19 +94,24 @@ A self-hosted tool that monitors your AWS account and gives you a unified view o
 EventBridge (scheduled)
       |
       v
-  EC2 t2.micro
+  EC2 t2/t3.micro
   +---------------------------+
   | Poller (Python + boto3)   |  --> AWS APIs (read-only)
-  | Flask Dashboard           |  --> RDS PostgreSQL
+  | Flask Dashboard           |  --> SQLite (/data, WAL)
   | Static Export Generator   |  --> S3 (snapshot)
   | manage.py CLI             |
   +---------------------------+
       |                |
       v                v
-  RDS PostgreSQL    S3 Bucket
-  (always on)       latest/     <-- viewable when EC2 is OFF
+  SQLite volume     S3 Bucket
+  (on EC2 disk)     latest/     <-- viewable when EC2 is OFF
                     archive/
 ```
+
+> v3.0.0: the database is SQLite (DB schema v4, auto-created on startup; poller is the
+> sole writer). There is no RDS dependency — the poller uploads a daily
+> backup to `s3://<snapshot-bucket>/backups/lifecycle-YYYY-MM-DD.db`.
+> Both CloudFormation templates deploy this same single-host topology.
 
 ---
 
@@ -139,6 +149,33 @@ Open [localhost:5000](http://localhost:5000)
 Health check: <http://localhost:5000/health>
 
 **Run security tests:** `./run_tests.sh`
+
+---
+
+## Use alongside the official AWS MCP servers
+
+The tracker and the official [AWS MCP servers](https://awslabs.github.io/mcp/) are complementary — run both in your MCP client (Claude Desktop, Cursor, …):
+
+| Server | Answers from | Credentials |
+|---|---|---|
+| `awslabs.core-mcp-server` (official) | **Live AWS APIs now** (inventory, troubleshooting) | Your AWS profile (`AWS_PROFILE=tracker-readonly`) |
+| `awslabs.cost-explorer-mcp-server` (official) | **Live billing data** | Same profile |
+| `aws-resource-lifecycle-tracker` (this repo, `mcp_server/`) | **History**: age-in-state, snapshot trends, fired alerts, forgotten resources, run-rate vs actuals | None — reads the tracker SQLite DB read-only |
+
+The poller itself honours the standard AWS credential chain — including
+`AWS_PROFILE` (e.g. an SSO profile or a dedicated read-only user) — so one
+profile can serve both the poller (local run) and the official MCP servers.
+In the EC2 deployment the poller uses its instance role instead; your MCP
+client only ever needs the profile on your own machine.
+
+Ready-made client config: [`mcp_server/mcp.json.example`](mcp_server/mcp.json.example)
+(adjust paths/profile). The tracker deployment modes are unchanged —
+always-on or scheduled EC2 — and the MCP server simply reads a local copy
+of `lifecycle.db` (sync the S3 backup object `backups/lifecycle-YYYY-MM-DD.db`
+to your machine for scheduled mode).
+
+Security note: give the official MCP servers the same **read-only** profile
+you'd give the tracker; never a write-capable/admin profile.
 
 ---
 

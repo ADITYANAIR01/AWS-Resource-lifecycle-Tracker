@@ -9,8 +9,9 @@ list_tags_for_resource call per instance using the DBInstanceArn.
 If the tags call fails for one instance, we store empty tags and continue.
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_rds_cost
+
+from collectors.base import BaseCollector
 
 
 class RDSInstanceCollector(BaseCollector):
@@ -40,7 +41,7 @@ class RDSInstanceCollector(BaseCollector):
                     instance_arn = instance.get("DBInstanceArn", "")
                     db_class = instance.get("DBInstanceClass", "unknown")
                     create_time = instance.get("InstanceCreateTime")
-                    cost = estimate_rds_cost(db_class, create_time)
+                    cost = estimate_rds_cost(db_class, create_time, state=state)
 
                     # Tags require a separate API call for RDS
                     tags = self._fetch_rds_tags(client, instance_arn)
@@ -56,6 +57,7 @@ class RDSInstanceCollector(BaseCollector):
                             "created_at": create_time,
                             "tags": tags,
                             "estimated_cost_usd": cost,
+                            "encrypted": 1 if instance.get("StorageEncrypted") else 0,
                             "raw_api_response": instance,
                         }
                     )

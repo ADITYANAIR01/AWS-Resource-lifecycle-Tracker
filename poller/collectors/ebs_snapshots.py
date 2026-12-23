@@ -9,8 +9,9 @@ States tracked: completed, pending, error
 Skips: none — all owned snapshots are tracked
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_ebs_snapshot_cost
+
+from collectors.base import BaseCollector
 
 
 class EBSSnapshotCollector(BaseCollector):

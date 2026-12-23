@@ -24,7 +24,6 @@ Standard resource dict schema:
 """
 
 from botocore.config import Config
-
 from utils.logger import get_logger
 
 

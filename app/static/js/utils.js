@@ -124,6 +124,10 @@ function typeBadge(type) {
     route_table:'RT',
     internet_gateway:'IGW',
     vpc_endpoint:'VPCE',
+    lambda:'LAMBDA',
+    dynamodb:'DDB',
+    kms:'KMS',
+    sqs:'SQS',
   };
   return `<span class="type-badge ${type}">${labels[type] || type.toUpperCase()}</span>`;
 }
@@ -150,6 +154,10 @@ function formatTypeLabel(type) {
     route_table: 'Route Table',
     internet_gateway: 'Internet Gateway',
     vpc_endpoint: 'VPC Endpoint',
+    lambda: 'Lambda',
+    dynamodb: 'DynamoDB',
+    kms: 'KMS Key',
+    sqs: 'SQS Queue',
   };
   return labels[type] || String(type || 'unknown').replace(/_/g, ' ');
 }
@@ -185,7 +193,25 @@ function animateCount(el, target, duration = 600) {
 }
 
 async function loadSidebarData() {
-  const data = await apiFetch('/api/overview');
+  const [data, context] = await Promise.all([
+    apiFetch('/api/overview'),
+    apiFetch('/api/meta/context'),
+  ]);
+
+  if (context) {
+    const account = document.getElementById('sidebar-account');
+    if (account && context.primary_account != null) {
+      account.textContent = String(context.primary_account);
+    }
+
+    const region = document.getElementById('sidebar-region');
+    if (region && Array.isArray(context.regions)) {
+      const regions = context.regions;
+      region.textContent = regions.length === 1 ? String(regions[0]) : `${regions.length} regions`;
+      region.title = regions.join(', ');
+    }
+  }
+
   if (!data) return;
 
   const el = document.getElementById('sidebar-last-poll');

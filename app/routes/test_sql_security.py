@@ -18,7 +18,7 @@ def check_file_for_sql_fstrings(filepath):
     """
     violations = []
 
-    with open(filepath, "r") as f:
+    with open(filepath, encoding="utf-8") as f:
         content = f.read()
 
     try:
@@ -61,6 +61,7 @@ def main():
         "app/routes/resources.py",
         "app/routes/overview.py",
         "app/routes/poller.py",
+        "app/routes/features.py",
     ]
 
     all_violations = {}

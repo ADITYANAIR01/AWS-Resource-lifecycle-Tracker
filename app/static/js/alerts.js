@@ -21,21 +21,23 @@ async function fetchAlerts() {
   totalAlerts = data.total || 0;
   const sub = document.getElementById('alerts-subtitle');
   if (sub) sub.textContent = `${totalAlerts} alert${totalAlerts!==1?'s':''} ${status === 'all' ? 'total' : status}`;
-  document.getElementById('alerts-count').textContent = `${totalAlerts} alert${totalAlerts!==1?'s':''}`;
+  const countEl = document.getElementById('alerts-count');
+  if (countEl) countEl.textContent = `${totalAlerts} alert${totalAlerts!==1?'s':''}`;
 
   renderAlerts(data.alerts || [], data);
 }
 
 function renderAlerts(alerts, meta) {
   const tbody = document.getElementById('alerts-tbody');
+  const pagination = document.getElementById('alerts-pagination');
 
   if (alerts.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><div class="empty-state-icon">◎</div><div class="empty-state-title">No alerts found</div><div class="empty-state-sub">Try changing the filters above</div></div></td></tr>`;
-    document.getElementById('alerts-pagination').innerHTML = '';
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><div class="empty-state-icon">◎</div><div class="empty-state-title">No alerts found</div><div class="empty-state-sub">Try changing the filters above</div></div></td></tr>`;
+    if (pagination) pagination.innerHTML = '';
     return;
   }
 
-  tbody.innerHTML = alerts.map((a, i) => {
+  if (tbody) tbody.innerHTML = alerts.map((a, i) => {
     const isResolved = !!a.resolved_at;
     const isAcked    = !!a.acknowledged;
     const rowOpacity = (isResolved || isAcked) ? 'opacity:0.5;' : '';
@@ -62,7 +64,8 @@ function renderAlerts(alerts, meta) {
   }).join('');
 
   const pages = meta.pages || 1;
-  const pg = document.getElementById('alerts-pagination');
+  const pg = pagination;
+  if (!pg) return;
   if (pages <= 1) { pg.innerHTML = ''; return; }
   let btns = `<button class="page-btn" ${currentPage===1?'disabled':''} onclick="goPage(${currentPage-1})">‹</button>`;
   for (let p=1; p<=pages; p++) {

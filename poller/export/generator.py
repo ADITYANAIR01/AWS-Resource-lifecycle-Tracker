@@ -16,10 +16,8 @@ data from it instead of calling the Flask API.
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
-
-from psycopg2.extras import RealDictCursor
 
 from utils.logger import get_logger
 
@@ -39,10 +37,9 @@ def _resolve_static_dir() -> str:
     if os.path.isdir(docker_default):
         return docker_default
 
-    repo_fallback = os.path.abspath(
+    return os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "app", "static")
     )
-    return repo_fallback
 
 
 _STATIC_DIR = _resolve_static_dir()
@@ -54,6 +51,7 @@ def _read_app_version() -> str:
     """Read VERSION file. Never raises — falls back to 'unknown'."""
     candidates = [
         os.environ.get("APP_VERSION", ""),
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION")),
         os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..", "..", "VERSION")
         ),
@@ -64,7 +62,7 @@ def _read_app_version() -> str:
             continue
         if os.path.isfile(candidate):
             try:
-                with open(candidate, "r", encoding="utf-8") as f:
+                with open(candidate, encoding="utf-8") as f:
                     value = f.read().strip()
                 if value:
                     return value
@@ -93,7 +91,16 @@ class _Encoder(json.JSONEncoder):
 
 
 def _to_json(obj) -> str:
-    return json.dumps(obj, cls=_Encoder)
+    s = json.dumps(obj, cls=_Encoder)
+    # Escape HTML-significant chars so the JSON is safe inside a <script>
+    # block (e.g. a tag value of "</script><script>alert(1)</script>" can't
+    # break out). \u00XX escapes parse identically in JS, so data round-trips.
+    return (
+        s.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("'", "\\u0027")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +110,7 @@ def _to_json(obj) -> str:
 
 def _read_file(path: str, fallback: str = "") -> str:
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     except Exception as e:
         logger.warning(f"Could not read {path}: {e}")
@@ -124,11 +131,11 @@ def _load_js(filename: str) -> str:
 
 
 def _query_overview(conn) -> dict:
-    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with conn.cursor() as cur:
         cur.execute(
             """
             SELECT resource_type, COUNT(*) as count
-            FROM resources WHERE is_active = TRUE
+            FROM resources WHERE is_active = 1
             GROUP BY resource_type ORDER BY count DESC
         """
         )
@@ -144,11 +151,14 @@ def _query_overview(conn) -> dict:
 
         cur.execute(
             """
-            SELECT COALESCE(SUM(estimated_cost_usd), 0) as total
-            FROM resources WHERE is_active = TRUE
+            SELECT COALESCE(SUM(run_rate_usd), 0) as total,
+                   COALESCE(SUM(estimated_cost_usd), 0) as lifetime
+            FROM resources WHERE is_active = 1
         """
         )
-        total_cost = float(cur.fetchone()["total"])
+        _costs = cur.fetchone()
+        total_cost = float(_costs["total"])
+        lifetime_cost = float(_costs["lifetime"])
 
         cur.execute(
             """
@@ -166,19 +176,21 @@ def _query_overview(conn) -> dict:
         "total_alerts": sum(alerts_by_severity.values()),
         "alerts_by_severity": alerts_by_severity,
         "total_cost_usd": round(total_cost, 2),
+        "total_run_rate_usd": round(total_cost, 2),
+        "total_lifetime_usd": round(lifetime_cost, 2),
         "last_run": last_run,
     }
 
 
 def _query_resources(conn) -> dict:
-    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with conn.cursor() as cur:
         cur.execute(
             """
             SELECT resource_id, resource_type, resource_name,
                    account_id, region, state, created_at, first_seen,
-                   last_seen, last_modified, tags, estimated_cost_usd,
-                   is_active, deleted_at
-            FROM resources WHERE is_active = TRUE
+                   last_seen, last_modified, last_activity_at, tags, estimated_cost_usd,
+                   run_rate_usd, is_active, deleted_at
+            FROM resources WHERE is_active = 1
             ORDER BY first_seen DESC
             LIMIT 500
         """
@@ -188,18 +200,30 @@ def _query_resources(conn) -> dict:
             d = dict(r)
             if d.get("estimated_cost_usd"):
                 d["estimated_cost_usd"] = float(d["estimated_cost_usd"])
+            if d.get("run_rate_usd"):
+                d["run_rate_usd"] = float(d["run_rate_usd"])
+            if isinstance(d.get("tags"), str):
+                try:
+                    d["tags"] = json.loads(d["tags"])
+                except Exception:
+                    pass
+            if d.get("is_active") is not None:
+                d["is_active"] = bool(d["is_active"])
             rows.append(d)
+        cur.execute("SELECT COUNT(*) AS total FROM resources WHERE is_active = 1")
+        total_resources = int(cur.fetchone()["total"])
     return {
         "resources": rows,
-        "total": len(rows),
+        "total": total_resources,
+        "truncated": len(rows) < total_resources,
         "page": 1,
         "page_size": 500,
-        "pages": 1,
+        "pages": max(1, (total_resources + 499) // 500),
     }
 
 
 def _query_alerts(conn) -> dict:
-    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with conn.cursor() as cur:
         cur.execute(
             """
             SELECT a.id, a.resource_id, a.resource_type,
@@ -214,19 +238,27 @@ def _query_alerts(conn) -> dict:
             LIMIT 200
         """
         )
-        rows = [dict(r) for r in cur.fetchall()]
-    return {"alerts": rows, "total": len(rows), "page": 1, "page_size": 200, "pages": 1}
+        rows = []
+        for r in cur.fetchall():
+            d = dict(r)
+            if d.get("acknowledged") is not None:
+                d["acknowledged"] = bool(d["acknowledged"])
+            rows.append(d)
+        cur.execute("SELECT COUNT(*) AS total FROM alerts")
+        total_alerts = int(cur.fetchone()["total"])
+    return {"alerts": rows, "total": total_alerts, "truncated": len(rows) < total_alerts,
+            "page": 1, "page_size": 200, "pages": max(1, (total_alerts + 199) // 200)}
 
 
 def _query_poller(conn) -> dict:
-    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, status, started_at, completed_at,
                    resources_found, resources_new, resources_updated,
                    resources_deleted, alerts_triggered, alerts_resolved,
                    error_log,
-                   EXTRACT(EPOCH FROM (completed_at - started_at)) AS duration_seconds
+                   (julianday(completed_at) - julianday(started_at)) * 86400 AS duration_seconds
             FROM poller_runs ORDER BY started_at DESC LIMIT 20
         """
         )
@@ -316,6 +348,7 @@ def _build_page(
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{title} — AWS Resource Tracker</title>
   <style>{css}</style>
@@ -836,7 +869,7 @@ def generate_snapshot(conn) -> dict:
             "poller": poller_data,
         }
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         snapshot_time = now.strftime("%B %d, %Y at %H:%M UTC")
 
         pages = {}

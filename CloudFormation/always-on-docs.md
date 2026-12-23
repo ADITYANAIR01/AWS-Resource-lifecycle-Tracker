@@ -11,7 +11,6 @@ Before you begin, ensure you have the following:
 
 - AccountId: Your 12-digit AWS Account ID.
 - AlertEmail: A valid email address for alert notifications (must be confirmed via AWS email).
-- DBPassword: A strong password for the RDS PostgreSQL database (8-41 chars, allowed: letters, numbers, ! # $ % ^ & * - _ = +).
 - DashboardPassword: Password for the web dashboard (8-64 chars, allowed: letters, numbers, ! # $ % ^ & * - _ = + @ .).
 - CloudFormation Console Access: Ability to upload and launch a stack via the AWS CloudFormation Console.
 
@@ -91,7 +90,7 @@ Before you begin, ensure you have the following:
 
 7 . Cleanup
 
-- To remove all resources, delete the CloudFormation stack. If you chose to retain data, manually delete the S3 bucket and RDS snapshot as described in the stack outputs.
+- To remove all resources, delete the CloudFormation stack. If you chose to retain data, manually delete the S3 bucket (snapshots + SQLite `backups/`) as described in the stack outputs.
 
 ---
 

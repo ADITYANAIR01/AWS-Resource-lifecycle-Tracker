@@ -9,8 +9,9 @@ States tracked: available, creating, copying, error
 Skips: deleted, deleting
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_ebs_snapshot_cost
+
+from collectors.base import BaseCollector
 
 
 class RDSSnapshotCollector(BaseCollector):

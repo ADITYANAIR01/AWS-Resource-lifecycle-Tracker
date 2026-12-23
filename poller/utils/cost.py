@@ -1,7 +1,8 @@
 """
 Cost estimation for AWS resources.
 
-All estimates are based on ap-south-1 (Mumbai) on-demand pricing.
+All estimates are MONTHLY RUN-RATE approximations (rate x 730h for hourly
+services) based on ap-south-1 (Mumbai) on-demand pricing.
 These are APPROXIMATIONS only — they do not reflect:
   - Reserved Instances or Savings Plans
   - Spot pricing
@@ -12,7 +13,7 @@ Always check AWS Cost Explorer for actual billing.
 S3 cost estimation is not available in v1 — requires Storage Lens.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from utils.logger import get_logger
@@ -123,9 +124,9 @@ def _hours_since(dt: datetime) -> Decimal:
     """Hours elapsed since a datetime. Returns 0 if dt is None."""
     if dt is None:
         return Decimal("0")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     elapsed = now - dt
     return Decimal(str(round(max(elapsed.total_seconds() / 3600, 0), 4)))
 
@@ -134,9 +135,9 @@ def _days_since(dt: datetime) -> Decimal:
     """Days elapsed since a datetime. Returns 0 if dt is None."""
     if dt is None:
         return Decimal("0")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     elapsed = now - dt
     return Decimal(str(round(max(elapsed.total_seconds() / 86400, 0), 4)))
 
@@ -146,20 +147,31 @@ def _days_since(dt: datetime) -> Decimal:
 # ---------------------------------------------------------------------------
 
 
-def estimate_ec2_cost(instance_type: str, launch_time: datetime) -> Decimal:
+HOURS_PER_MONTH = Decimal("730")
+
+
+def estimate_ec2_cost(instance_type: str, launch_time: datetime = None, state: str = None) -> Decimal:
+    """Monthly run-rate estimate (v3 semantics: estimated_cost_usd is a
+    per-month run-rate, NOT lifetime accrual since creation). Stopped /
+    terminated instances incur no compute charge -> 0."""
+    if (state or "").lower() in ("stopped", "terminated", "shutting-down", "shutdown"):
+        return Decimal("0")
     rate = EC2_HOURLY_RATES.get(instance_type)
     if rate is None:
         logger.warning(f"No hourly rate for EC2 type '{instance_type}' — cost set to 0")
         return Decimal("0")
-    return round(rate * _hours_since(launch_time), 4)
+    return round(rate * HOURS_PER_MONTH, 4)
 
 
-def estimate_rds_cost(db_class: str, create_time: datetime) -> Decimal:
+def estimate_rds_cost(db_class: str, create_time: datetime = None, state: str = None) -> Decimal:
+    """Monthly run-rate. Stopped instances bill storage only (not modelled) -> 0."""
+    if (state or "").lower() in ("stopped", "terminated", "shutting-down"):
+        return Decimal("0")
     rate = RDS_HOURLY_RATES.get(db_class)
     if rate is None:
         logger.warning(f"No hourly rate for RDS class '{db_class}' — cost set to 0")
         return Decimal("0")
-    return round(rate * _hours_since(create_time), 4)
+    return round(rate * HOURS_PER_MONTH, 4)
 
 
 def estimate_ebs_volume_cost(
@@ -169,13 +181,11 @@ def estimate_ebs_volume_cost(
     if rate is None:
         logger.warning(f"No monthly rate for EBS type '{volume_type}' — cost set to 0")
         return Decimal("0")
-    daily_rate = rate / Decimal("30")
-    return round(Decimal(str(size_gb)) * _days_since(create_time) * daily_rate, 4)
+    return round(Decimal(str(size_gb)) * rate, 4)
 
 
-def estimate_ebs_snapshot_cost(size_gb: int, start_time: datetime) -> Decimal:
-    daily_rate = EBS_SNAPSHOT_RATE_PER_GB / Decimal("30")
-    return round(Decimal(str(size_gb)) * _days_since(start_time) * daily_rate, 4)
+def estimate_ebs_snapshot_cost(size_gb: int, start_time: datetime = None) -> Decimal:
+    return round(Decimal(str(size_gb)) * EBS_SNAPSHOT_RATE_PER_GB, 4)
 
 
 def estimate_elastic_ip_cost() -> Decimal:
@@ -184,7 +194,7 @@ def estimate_elastic_ip_cost() -> Decimal:
     AWS charges $0.005/hr — we estimate based on 1 hour as a floor.
     Actual duration tracked via last_modified in the DB.
     """
-    return round(ELASTIC_IP_HOURLY_RATE, 4)
+    return round(ELASTIC_IP_HOURLY_RATE * HOURS_PER_MONTH, 4)
 
 
 def estimate_load_balancer_cost(lb_type: str, created_at: datetime) -> Decimal:
@@ -202,7 +212,7 @@ def estimate_load_balancer_cost(lb_type: str, created_at: datetime) -> Decimal:
                 "gateway": GLB_HOURLY_RATE,
         }
         rate = rates.get(lb_key, ALB_HOURLY_RATE)
-        return round(rate * _hours_since(created_at), 4)
+        return round(rate * HOURS_PER_MONTH, 4)
 
 
 def estimate_nat_gateway_cost(created_at: datetime) -> Decimal:
@@ -213,7 +223,7 @@ def estimate_nat_gateway_cost(created_at: datetime) -> Decimal:
             - Excludes data processing ($/GB) charges.
             - Shows baseline runtime cost from create time.
         """
-        return round(NAT_GATEWAY_HOURLY_RATE * _hours_since(created_at), 4)
+        return round(NAT_GATEWAY_HOURLY_RATE * HOURS_PER_MONTH, 4)
 
 
 def estimate_fargate_task_cost(
@@ -232,19 +242,18 @@ def estimate_fargate_task_cost(
     if cpu_units <= 0 or memory_mib <= 0 or task_count <= 0:
         return Decimal("0")
 
-    hours = _hours_since(start_time)
     vcpu = Decimal(str(cpu_units)) / Decimal("1024")
     memory_gb = Decimal(str(memory_mib)) / Decimal("1024")
     per_task_hourly = (vcpu * FARGATE_VCPU_HOURLY_RATE) + (
         memory_gb * FARGATE_GB_HOURLY_RATE
     )
 
-    return round(per_task_hourly * hours * Decimal(str(task_count)), 4)
+    return round(per_task_hourly * HOURS_PER_MONTH * Decimal(str(task_count)), 4)
 
 
-def estimate_eks_cluster_cost(created_at: datetime) -> Decimal:
-    """Estimate EKS control plane cost ($0.10/hr) since cluster creation."""
-    return round(EKS_CLUSTER_HOURLY_RATE * _hours_since(created_at), 4)
+def estimate_eks_cluster_cost(created_at: datetime = None) -> Decimal:
+    """Monthly EKS control-plane run-rate ($0.10/hr x 730h)."""
+    return round(EKS_CLUSTER_HOURLY_RATE * HOURS_PER_MONTH, 4)
 
 
 def estimate_eks_nodegroup_cost(
@@ -256,11 +265,9 @@ def estimate_eks_nodegroup_cost(
     Estimate EKS nodegroup EC2 cost.
     Uses the EC2 on-demand rate table and desired node count.
     """
-    if not instance_type or desired_size <= 0:
-        return Decimal("0")
-
-    per_node_cost = estimate_ec2_cost(instance_type, created_at)
-    return round(per_node_cost * Decimal(str(desired_size)), 4)
+    # Node instances are EC2 instances collected by the EC2 collector;
+    # charging them here too double-counts in every total.
+    return Decimal("0")
 
 
 def estimate_vpc_endpoint_cost(endpoint_type: str, created_at: datetime) -> Decimal:
@@ -276,6 +283,4 @@ def estimate_vpc_endpoint_cost(endpoint_type: str, created_at: datetime) -> Deci
     ep_key = (endpoint_type or "Gateway").lower()
     if ep_key == "gateway":
         return Decimal("0")
-    return round(
-        VPC_ENDPOINT_INTERFACE_HOURLY_RATE * _hours_since(created_at), 4
-    )
+    return round(VPC_ENDPOINT_INTERFACE_HOURLY_RATE * HOURS_PER_MONTH, 4)

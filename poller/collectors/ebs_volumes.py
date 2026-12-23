@@ -10,8 +10,9 @@ Key states tracked:
   error     -> worth alerting on
 """
 
-from collectors.base import BaseCollector
 from utils.cost import estimate_ebs_volume_cost
+
+from collectors.base import BaseCollector
 
 
 class EBSVolumeCollector(BaseCollector):
@@ -60,6 +61,7 @@ class EBSVolumeCollector(BaseCollector):
                             "created_at": create_time,
                             "tags": tags,
                             "estimated_cost_usd": cost,
+                            "encrypted": 1 if volume.get("Encrypted") else 0,
                             "raw_api_response": volume,
                         }
                     )

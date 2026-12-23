@@ -5,17 +5,17 @@ applyTo: "**/*"
 # AWS Resource Lifecycle Tracker — Project Memory
 
 > Feed this document to your AI assistant at the start of every session.
-> Last updated: v2.1.0 (released)
+> Last updated: v3.0.0 (SQLite, DB schema v4)
 
 ---
 
 ## 1. Project Overview & Purpose
 
-- **What it does:** Self-hosted AWS monitoring tool that tracks all resources in a single AWS account, stores history in PostgreSQL, surfaces a Flask dashboard, fires SNS email alerts when thresholds are breached, and exports a static HTML snapshot to S3 + CloudFront (always accessible even when EC2 is off).
+- **What it does:** Self-hosted AWS monitoring tool that tracks all resources in a single AWS account, stores history in SQLite (schema v4, on the EC2 EBS volume), surfaces a Flask dashboard, fires SNS email alerts when thresholds are breached, and exports a static HTML snapshot to S3 + CloudFront (always accessible even when EC2 is off).
 - **Who built it:** Aditya Nair (GitHub: `ADITYANAIR01`)
 - **Live site:** `tracker.adityanair.tech` | **Repo:** `github.com/ADITYANAIR01/aws-resource-lifecycle-tracker`
 - **Deployment modes:**
-  - `deploy-always-on.yaml` — EC2 + RDS always running (~$23/month after free tier)
+  - `deploy-always-on.yaml` — EC2 always running, SQLite on EBS (no RDS cost)
   - `deploy-scheduled.yaml` — EventBridge starts EC2 Mon+Thu, `poll-and-stop` service auto-stops after each poll cycle (~$0.54/month after free tier)
 
 ---
@@ -27,12 +27,11 @@ applyTo: "**/*"
 | Service | Role |
 |---|---|
 | EC2 t3.micro | Runs Docker Compose stack |
-| RDS PostgreSQL 16 (db.t3.micro) | Resource history database, private subnet |
+| SQLite (schema v4) on EBS `/data` | Resource history database; poller writes, dashboard reads via WAL; daily backup to S3 `backups/` |
 | S3 | Private snapshot bucket |
 | CloudFront + OAC | HTTPS delivery of static snapshots |
 | Elastic IP | Stable dashboard URL across EC2 stop/start |
 | SNS | Email alerts |
-| Secrets Manager | RDS password (never hardcoded) |
 | IAM Role | EC2 instance profile (read-only + self-stop) |
 | EventBridge Scheduler | Scheduled EC2 starts (Mon+Thu) |
 | VPC | 2 public + 2 private subnets |
@@ -82,7 +81,7 @@ aws-resource-lifecycle-tracker/
 ## 4. Setup & Execution Commands
 
 - **Local Dev:** `docker compose up --build` (starts app on port 5000, poller, postgres).
-- **Env Vars:** Requires `DB_HOST`, `DB_PASSWORD`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `SNS_TOPIC_ARN`, `S3_SNAPSHOT_BUCKET`.
+- **Env Vars:** Requires `DATABASE_PATH`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `SNS_TOPIC_ARN`, `S3_SNAPSHOT_BUCKET`.
 - **Database:** `psql -h <host> -U trackeradmin -d lifecycle_tracker -f db/schema.sql`
 - **Manual Snapshot:** `python manage.py snapshot generate` via SSH.
 
@@ -101,7 +100,7 @@ aws-resource-lifecycle-tracker/
 
 ## 6. Key Decisions & Known Context
 
-- **Scheduled Mode:** `poll-and-stop.service` waits for snapshot completion, stops RDS, then stops EC2. Requires `rds:StartDBInstance` in EventBridge role.
+- **Scheduled Mode:** `poll-and-stop.service` waits for snapshot completion, then stops EC2 (no RDS since v3.0.0).
 - **DB Maintenance:** `raw_api_response` nulled after 48h, snapshots thinned after 7 days, deleted after 90 days.
 - **Relevant Info:** Account `121490076448` in `ap-south-1`. EC2 path `/home/ubuntu/aws-resource-lifecycle-tracker`. Flask health `http://localhost:5000/health`.
 
@@ -112,7 +111,7 @@ aws-resource-lifecycle-tracker/
 ### Primary Roles & Identity
 - Act as a senior Cloud & DevOps engineer and technical co-founder for this project.
 - You have full context of the entire codebase, architecture, design decisions, and build history.
-- **Builder:** Aditya Nair (ROG). **Project:** AWS Resource Lifecycle Tracker v2.1.0. **Live site:** `tracker.adityanair.tech`.
+- **Builder:** Aditya Nair (ROG). **Project:** AWS Resource Lifecycle Tracker v3.0.0. **Live site:** `tracker.adityanair.tech`.
 
 ### Response Rules for this Project
 1. **Prefer minimal, targeted patches/diffs**. Provide complete replacement files only when explicitly requested.
@@ -126,7 +125,7 @@ aws-resource-lifecycle-tracker/
 
 ### Key Technical Constraints (Never Reverse These)
 - **cfn-signal:** use AWS CLI `aws cloudformation signal-resource` NOT `aws-cfn-bootstrap` (incompatible with Python 3.12 / Ubuntu 24.04).
-- **PostgreSQL:** use major version only (`"16"`) not minor (`16.3`).
+- **SQLite:** DB schema is v4 (distinct from app version v3.0.0); schema DDL is triplicated in `app/db/connection.py`, `poller/db/connection.py`, `db/schema.sqlite.sql` — keep all three identical (guarded by `tests/test_rules_and_schema.py`). Poller is the sole writer; dashboard reads via WAL.
 - **EC2 type:** `t3.micro` (t2.micro is not free tier in ap-south-1).
 - **AWS CLI:** install via official binary zip, NOT `apt` (not in Ubuntu 24.04 repos).
 - **Soft delete:** apply to tracked resource lifecycle rows (`is_active=False`); retention cleanup jobs can delete historical data per policy.

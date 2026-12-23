@@ -1,10 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  AWS Resource Lifecycle Tracker v2.1.0
-  Deploys: VPC, EC2 (t3.micro), RDS PostgreSQL (db.t3.micro),
-  Secrets Manager, IAM Role, SNS, S3 + CloudFront snapshot viewer.
+  AWS Resource Lifecycle Tracker v3.0.0
+  Deploys: VPC, EC2 (t3.micro), SQLite on EBS (/data/lifecycle.db),
+  IAM Role, SNS, S3 + CloudFront snapshot viewer.
   Free tier compatible for 12 months on new AWS accounts.
-  WARNING: After 12 months RDS db.t3.micro costs approximately $15/month.
   Source: https://github.com/ADITYANAIR01/aws-resource-lifecycle-tracker
 
 Metadata:
@@ -15,9 +14,12 @@ Metadata:
         Parameters:
           - AccountId
           - AlertEmail
-          - DBPassword
           - DashboardPassword
           - EC2KeyPairName
+      - Label:
+          default: "Security"
+        Parameters:
+          - OperatorIpCidr
       - Label:
           default: "2. Poller Settings"
         Parameters:
@@ -46,8 +48,6 @@ Metadata:
           default: "Your AWS Account ID (12 digits)"
       AlertEmail:
           default: "Alert Email Address"
-      DBPassword:
-          default: "Database Password"
       DashboardPassword:
           default: "Dashboard Login Password"
       EC2KeyPairName:
@@ -74,6 +74,8 @@ Metadata:
           default: "Retain Data on Stack Delete"
       ExistingIAMRoleName:
           default: "Existing IAM Role (optional)"
+      OperatorIpCidr:
+          default: "Your IP / VPN CIDR (SSH + Dashboard access)"
 
 Parameters:
 
@@ -93,18 +95,6 @@ Parameters:
       You MUST click the confirmation link AWS sends to this address.
     AllowedPattern: "^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$"
     ConstraintDescription: "Must be a valid email address."
-
-  DBPassword:
-    Type: String
-    NoEcho: true
-    MinLength: 8
-    MaxLength: 41
-    Description: >
-      RDS PostgreSQL password. 8-41 characters.
-      Allowed: letters, numbers, and: ! # $ % ^ & * - _ = +
-      NOT allowed: @ / spaces " (RDS rejects these).
-    AllowedPattern: "^[a-zA-Z0-9!#$%^&*\\-_=+]+$"
-    ConstraintDescription: "8-41 chars. Letters, numbers and: ! # $ % ^ & * - _ = +"
 
   DashboardPassword:
     Type: String
@@ -182,13 +172,24 @@ Parameters:
     Default: "true"
     AllowedValues: ["true", "false"]
     Description: >
-      true: S3 bucket kept and RDS snapshot created on stack delete (recommended).
-      false: Everything deleted with no snapshot on stack delete.
+      true: S3 bucket kept on stack delete (recommended).
+      false: Everything deleted on stack delete.
 
   ExistingIAMRoleName:
     Type: String
     Default: ""
     Description: "OPTIONAL: Existing IAM role name. Leave blank to create one."
+
+  OperatorIpCidr:
+    Type: String
+    Default: "0.0.0.0/0"
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"
+    ConstraintDescription: "Must be a valid IPv4 CIDR, e.g. 203.0.113.10/32 or 10.0.0.0/8."
+    Description: >
+      WARNING: 0.0.0.0/0 exposes SSH (port 22) and the dashboard (port 5000)
+      to the entire internet. Set this to your office/home/VPN CIDR instead,
+      e.g. 203.0.113.10/32 for a single IP.
+      Find your IP: curl -s https://checkip.amazonaws.com
 
 Conditions:
   CreateIAMRole: !Equals [!Ref ExistingIAMRoleName, ""]
@@ -262,26 +263,6 @@ Resources:
         - Key: Name
           Value: lifecycle-tracker-public-2
 
-  PrivateSubnet1:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      CidrBlock: "10.0.3.0/24"
-      AvailabilityZone: !Select [0, !GetAZs ""]
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-private-1
-
-  PrivateSubnet2:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      CidrBlock: "10.0.4.0/24"
-      AvailabilityZone: !Select [1, !GetAZs ""]
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-private-2
-
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -324,35 +305,19 @@ Resources:
         - IpProtocol: tcp
           FromPort: 22
           ToPort: 22
-          CidrIp: "0.0.0.0/0"
-          Description: "SSH access"
+          CidrIp: !Ref OperatorIpCidr
+          Description: "SSH access - restricted to OperatorIpCidr parameter"
         - IpProtocol: tcp
           FromPort: 5000
           ToPort: 5000
-          CidrIp: "0.0.0.0/0"
-          Description: "Dashboard port 5000"
+          CidrIp: !Ref OperatorIpCidr
+          Description: "Dashboard port 5000 - restricted to OperatorIpCidr parameter"
       SecurityGroupEgress:
         - IpProtocol: "-1"
           CidrIp: "0.0.0.0/0"
       Tags:
         - Key: Name
           Value: lifecycle-tracker-ec2-sg
-
-  RDSSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: !Sub "lifecycle-tracker-rds-${AWS::StackName}"
-      GroupDescription: RDS PostgreSQL private access
-      VpcId: !Ref VPC
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 5432
-          ToPort: 5432
-          SourceSecurityGroupId: !Ref EC2SecurityGroup
-          Description: "PostgreSQL from EC2"
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-rds-sg
 
   # ==========================================================================
   # IAM
@@ -460,16 +425,39 @@ Resources:
                 Action:
                   - tag:GetResources
                 Resource: "*"
+              - Sid: V2CollectorsAndFindingsReadOnly
+                Effect: Allow
+                Action:
+                  - lambda:ListFunctions
+                  - lambda:ListTags
+                  - dynamodb:ListTables
+                  - dynamodb:DescribeTable
+                  - dynamodb:ListTagsOfResource
+                  - kms:ListKeys
+                  - kms:DescribeKey
+                  - kms:ListResourceTags
+                  - sqs:ListQueues
+                  - sqs:GetQueueAttributes
+                  - sqs:ListQueueTags
+                  - s3:GetBucketAcl
+                  - s3:GetBucketEncryption
+                  - s3:GetBucketVersioning
+                  - s3:GetBucketPolicy
+                  - s3:GetPublicAccessBlock
+                  - ce:GetCostAndUsage
+                Resource: "*"
+              - Sid: RemediationActions
+                Effect: Allow
+                Action:
+                  - ec2:StopInstances
+                  - ec2:DeleteVolume
+                  - ec2:ReleaseAddress
+                Resource: "*"
               - Sid: SNSPublish
                 Effect: Allow
                 Action:
                   - sns:Publish
                 Resource: !Ref AlertsTopic
-              - Sid: SecretsManagerRead
-                Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                Resource: !Ref DBSecret
               - Sid: S3SnapshotsWrite
                 Effect: Allow
                 Action:
@@ -495,62 +483,6 @@ Resources:
           - CreateIAMRole
           - !Ref LifecycleTrackerRole
           - !Ref ExistingIAMRoleName
-
-  # ==========================================================================
-  # SECRETS MANAGER
-  # ==========================================================================
-
-  DBSecret:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Name: !Sub "lifecycle-tracker-db-${AWS::StackName}"
-      Description: RDS credentials for lifecycle tracker
-      SecretString: !Sub |
-        {"username":"trackeradmin","password":"${DBPassword}"}
-      Tags:
-        - Key: Stack
-          Value: !Ref AWS::StackName
-
-  # ==========================================================================
-  # RDS
-  # ==========================================================================
-
-  DBSubnetGroup:
-    Type: AWS::RDS::DBSubnetGroup
-    Properties:
-      DBSubnetGroupName: !Sub "lifecycle-tracker-${AWS::StackName}"
-      DBSubnetGroupDescription: Private subnets for lifecycle tracker RDS
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-
-  RDSInstance:
-    Type: AWS::RDS::DBInstance
-    DependsOn: DBSecret
-    DeletionPolicy: !If [RetainData, Snapshot, Delete]
-    UpdateReplacePolicy: Snapshot
-    Properties:
-      DBInstanceIdentifier: !Sub "lifecycle-tracker-db-${AWS::StackName}"
-      DBInstanceClass: db.t3.micro
-      Engine: postgres
-      EngineVersion: "16"
-      MasterUsername: trackeradmin
-      MasterUserPassword: !Ref DBPassword
-      DBName: lifecycle_tracker
-      AllocatedStorage: "20"
-      StorageType: gp2
-      MultiAZ: false
-      PubliclyAccessible: false
-      VPCSecurityGroups:
-        - !Ref RDSSecurityGroup
-      DBSubnetGroupName: !Ref DBSubnetGroup
-      BackupRetentionPeriod: 0
-      DeletionProtection: false
-      Tags:
-        - Key: Name
-          Value: lifecycle-tracker-db
-
-  # ==========================================================================
   # SNS
   # ==========================================================================
 
@@ -608,6 +540,10 @@ Resources:
             Status: Enabled
             Prefix: data/
             ExpirationInDays: 90
+          - Id: cleanup-backups
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 30
 
   SnapshotBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -621,7 +557,10 @@ Resources:
             Principal:
               Service: cloudfront.amazonaws.com
             Action: s3:GetObject
-            Resource: !Sub "${SnapshotBucket.Arn}/*"
+            Resource:
+              - !Sub "${SnapshotBucket.Arn}/latest/*"
+              - !Sub "${SnapshotBucket.Arn}/archive/*"
+              - !Sub "${SnapshotBucket.Arn}/data/*"
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub
@@ -687,8 +626,6 @@ Resources:
   EC2Instance:
     Type: AWS::EC2::Instance
     DependsOn:
-      - RDSInstance
-      - DBSecret
       - AlertsTopic
       - SnapshotBucket
       - CloudFrontDistribution
@@ -760,7 +697,6 @@ Resources:
               docker.io \
               docker-compose-v2 \
               git \
-              postgresql-client \
               unzip \
               curl \
               python3
@@ -791,29 +727,11 @@ Resources:
             chown -R ubuntu:ubuntu .
             echo "Repository cloned"
 
-            # -- Step 5: Fetch DB password from Secrets Manager --
-            echo "--- Fetching credentials ---"
-            DB_PASSWORD=$(aws secretsmanager get-secret-value \
-              --secret-id "${DBSecret}" \
-              --region "${AWS::Region}" \
-              --query SecretString \
-              --output text | python3 -c "import sys,json; print(json.load(sys.stdin)['password'])")
-
-            if [ -z "$DB_PASSWORD" ]; then
-              echo "ERROR: DB_PASSWORD empty - Secrets Manager fetch failed"
-              signal_cfn FAILURE
-              exit 1
-            fi
-            echo "Credentials fetched"
 
             # -- Step 6: Write .env --
             echo "--- Writing .env ---"
             cat > /home/ubuntu/aws-resource-lifecycle-tracker/.env << ENVEOF
-            DB_HOST=${RDSInstance.Endpoint.Address}
-            DB_PORT=5432
-            DB_NAME=lifecycle_tracker
-            DB_USER=trackeradmin
-            DB_PASSWORD=${!DB_PASSWORD}
+            DATABASE_PATH=/data/lifecycle.db
             AWS_REGION=${AWS::Region}
             AWS_ACCOUNT_ID=${AccountId}
             SNS_TOPIC_ARN=${AlertsTopic}
@@ -827,39 +745,14 @@ Resources:
             ALERT_EC2_STOPPED_DAYS=${AlertEC2StoppedDays}
             ALERT_EBS_UNATTACHED_DAYS=${AlertEBSUnattachedDays}
             ALERT_RDS_STOPPED_DAYS=${AlertRDSStoppedDays}
-            ALERT_IAM_INACTIVE_DAYS=${AlertIAMInactiveDays}              ALERT_LOAD_BALANCER_DAYS=${AlertLoadBalancerDays}
-              ALERT_NAT_GATEWAY_DAYS=${AlertNatGatewayDays}            REQUIRED_TAGS=Owner,Project,Environment
+            ALERT_IAM_INACTIVE_DAYS=${AlertIAMInactiveDays}
+            ALERT_LOAD_BALANCER_DAYS=${AlertLoadBalancerDays}
+              ALERT_NAT_GATEWAY_DAYS=${AlertNatGatewayDays}
+            REQUIRED_TAGS=Owner,Project,Environment
             ENVEOF
             echo ".env written"
 
-            # -- Step 7: Wait for RDS --
-            echo "--- Waiting for RDS ---"
-            for i in $(seq 1 30); do
-              if PGPASSWORD="${!DB_PASSWORD}" psql \
-                -h "${RDSInstance.Endpoint.Address}" \
-                -U trackeradmin \
-                -d lifecycle_tracker \
-                -c "SELECT 1" > /dev/null 2>&1; then
-                echo "RDS ready after ${!i} attempt(s)"
-                break
-              fi
-              if [ "${!i}" -eq 30 ]; then
-                echo "ERROR: RDS not ready after 30 attempts"
-                signal_cfn FAILURE
-                exit 1
-              fi
-              echo "  Attempt ${!i}/30 - waiting 10s..."
-              sleep 10
-            done
-
-            # -- Step 8: Apply schema --
-            echo "--- Applying schema ---"
-            PGPASSWORD="${!DB_PASSWORD}" psql \
-              -h "${RDSInstance.Endpoint.Address}" \
-              -U trackeradmin \
-              -d lifecycle_tracker \
-              -f /home/ubuntu/aws-resource-lifecycle-tracker/db/schema.sql
-            echo "Schema applied"
+            # -- Step 8: SQLite schema is auto-created on app/poller startup --
 
             # -- Step 9: Start containers --
             echo "--- Starting containers ---"
@@ -920,17 +813,9 @@ Outputs:
       To clean up: S3 console -> empty -> delete bucket manually after stack delete.
     Value: !Ref SnapshotBucket
 
-  RDSEndpoint:
-    Description: RDS PostgreSQL endpoint.
-    Value: !GetAtt RDSInstance.Endpoint.Address
-
   SNSTopicARN:
     Description: SNS topic ARN for alert emails.
     Value: !Ref AlertsTopic
-
-  SecretsManagerARN:
-    Description: Secrets Manager ARN for RDS credentials.
-    Value: !Ref DBSecret
 
   CloudFrontDistributionId:
     Description: CloudFront distribution ID.
@@ -941,5 +826,4 @@ Outputs:
       TO CLEAN UP: Delete this CloudFormation stack.
       If RetainDataOnDelete=true (default) also manually delete:
       1. S3 bucket in SnapshotBucketName output (S3 -> empty -> delete)
-      2. RDS snapshot (RDS -> Snapshots -> find stack name -> delete)
     Value: "See description."

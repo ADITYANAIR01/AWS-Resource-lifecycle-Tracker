@@ -59,8 +59,11 @@
     <option value="us-east-1">us-east-1</option>
     <option value="global">global</option>
   </select>
+  <select class="filter-select" id="filter-account" onchange="applyFilters()">
+    <option value="">All Accounts</option>
+  </select>
   <input type="text" class="search-input" id="search-input"
-         placeholder="Search by name or ID..."
+         placeholder="Search by name, ID, type, or tag..."
          oninput="handleSearch(this.value)">
 </div>
 

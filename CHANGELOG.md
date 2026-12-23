@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented here.
 
+## [3.0.0] — 2026-12-23
+
+### Added
+
+- **Database:** Migrated PostgreSQL/RDS to SQLite (DB schema v4, WAL, auto-created on startup, poller is sole writer); daily backup of `lifecycle.db` to S3 `backups/`. Both CloudFormation templates no longer deploy RDS.
+- **Collectors:** Lambda, DynamoDB, KMS, SQS (20 → 24 resource types) and Cost Explorer actuals ingestion (30-day daily costs by service).
+- **Cost model:** Monthly run-rate (`run_rate_usd`) alongside legacy lifetime estimate; estimate-vs-actual comparison via `/api/costs/actuals`.
+- **Alerts:** 7 new rules (15 → 22) — public S3 bucket, SG sensitive ports open, unencrypted EBS/RDS, old IAM access keys, IAM user without MFA, idle EC2 (14d near-zero CPU); prod-environment exemption for long-running rules; webhook notifications mirroring SNS.
+- **Poller:** Tiered poll cadence (fast types every cycle, slow types daily), concurrent collectors, security-findings fields (`is_public`, `encrypted`, `key_age_days`).
+- **Policy engine:** Custodian-lite YAML policies (dry-run by default, every action audited).
+- **Dashboard:** Remediation actions (stop EC2 / delete EBS / release EIP, step-up auth + audit), dependency graph (`/api/graph`), Prometheus `/metrics`, dynamic facet dropdowns, cost-by-tag grouping, poller-staleness in `/health`.
+- **MCP server:** Read-only SQLite-backed MCP server (history questions) complementing the official awslabs live-AWS MCP servers.
+- **CI:** GitHub Actions pytest workflow.
+
+### Changed
+
+- Python floor raised to **3.15** (Docker base images, CI, docs); dependencies updated (Flask 3.1.3, boto3 1.45.7, pytest 9.2.0, gunicorn 27.0.1); code modernized (`datetime.UTC`, built-in generics, `X | None`, ruff-checked).
+- Auth fails closed when `DASHBOARD_PASSWORD` is unset; CSP/security headers on all responses.
+
+### Fixed
+
+- `ec2_long_running` / `ec2_stopped_too_long` rules bound an int day-count against ISO timestamps and never fired; EKS rule now matches `CREATING`; ECS/EKS double-counting of backing EC2 cost removed.
+
 ## [2.1.0] — 2026-09-10
 
 ### Added

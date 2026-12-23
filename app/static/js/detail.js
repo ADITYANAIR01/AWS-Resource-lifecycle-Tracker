@@ -1,10 +1,82 @@
 'use strict';
 
+function renderDependencyNode(node) {
+  return `
+    ${typeBadge(esc(node.type || ''))}
+    <span style="color:var(--text-primary);font-size:0.8rem">${esc(node.label || node.id || 'Unknown resource')}</span>
+    <span style="color:var(--text-dim);font-size:0.7rem">(${esc(node.state || 'unknown state')})</span>`;
+}
+
+async function loadDependencies(type, id) {
+  const container = document.getElementById('detail-dependencies');
+  if (!container) return;
+
+  const showNoData = () => {
+    container.innerHTML = `<div style="color:var(--text-dim);font-size:0.8rem;padding:16px 0">No dependency data for this resource</div>`;
+  };
+
+  try {
+    const data = await apiFetch(`/api/graph/resource/${encodeURIComponent(type)}/${encodeURIComponent(id)}`);
+    if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+      showNoData();
+      return;
+    }
+
+    const nodesById = new Map();
+    data.nodes.forEach(node => {
+      if (node && node.id !== null && node.id !== undefined) {
+        nodesById.set(String(node.id), node);
+      }
+    });
+
+    const rootId = String(id);
+    const edges = data.edges.filter(edge => {
+      if (!edge || edge.source === null || edge.source === undefined ||
+          edge.target === null || edge.target === undefined) return false;
+      const sourceId = String(edge.source);
+      const targetId = String(edge.target);
+      if (sourceId === rootId && targetId === rootId) return false;
+      return nodesById.has(sourceId) && nodesById.has(targetId);
+    });
+
+    if (edges.length === 0) {
+      showNoData();
+      return;
+    }
+
+    const kindLabels = {
+      contains: 'attached to',
+      in_subnet: 'in subnet',
+      in_vpc: 'in VPC',
+      has_volume: 'volume',
+    };
+    const edgeLimit = 50;
+    const rows = edges.slice(0, edgeLimit).map(edge => {
+      const source = nodesById.get(String(edge.source));
+      const target = nodesById.get(String(edge.target));
+      const kind = kindLabels[edge.kind] || edge.kind || 'related to';
+      return `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${renderDependencyNode(source)}</div>
+          <span style="color:var(--text-secondary);font-size:0.75rem;white-space:nowrap">—${esc(kind)}→</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${renderDependencyNode(target)}</div>
+        </div>`;
+    }).join('');
+    const more = edges.length > edgeLimit
+      ? `<div style="color:var(--text-dim);font-size:0.75rem;padding-top:10px">+${esc(edges.length - edgeLimit)} more</div>`
+      : '';
+    container.innerHTML = rows + more;
+  } catch (e) {
+    showNoData();
+  }
+}
+
 async function loadDetail() {
   const type = window.RESOURCE_TYPE;
   const id   = window.RESOURCE_ID;
   if (!type || !id) return;
 
+  loadDependencies(type, id);
   const data = await apiFetch(`/api/resources/${encodeURIComponent(type)}/${encodeURIComponent(id)}`);
   if (!data) return;
 

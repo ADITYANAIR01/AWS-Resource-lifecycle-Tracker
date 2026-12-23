@@ -617,7 +617,7 @@ footer{
       <span class="accent">Before it costs you.</span>
     </h1>
     <p class="hero-sub">
-      Track all 20 AWS resource types, get intelligent alerts, generate static snapshots — and deploy for under $1/month.
+      Track all 24 AWS resource types, catch forgotten and insecure resources with 22 alert rules, compare estimated run-rate against real Cost Explorer spend — and deploy for under $1/month, with no database server to pay for.
     </p>
     <div class="hero-actions">
       <a href="#deploy" class="btn btn-primary">
@@ -650,6 +650,39 @@ footer{
         <div class="hero-stat-num"><span id="count-deploy">0</span><span style="font-size:1rem;color:var(--text2)">min</span></div>
         <div class="hero-stat-label">To Deploy</div>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── V3 HIGHLIGHT: RDS → SQLITE ── -->
+<section id="v3-sqlite">
+  <div class="container">
+    <div class="reveal" style="background:linear-gradient(135deg,rgba(0,212,255,.10),rgba(0,232,122,.06));border:1.5px solid rgba(0,212,255,.45);border-radius:var(--r2);padding:36px 32px;box-shadow:0 0 40px rgba(0,212,255,.08)">
+      <div class="section-tag" style="background:rgba(0,212,255,.15);color:var(--accent)">⭐ v3.0.0 · Major Change</div>
+      <h2 style="font-size:1.9rem;margin:14px 0 10px">No more RDS. <span class="accent">SQLite</span> runs the whole tracker.</h2>
+      <p style="color:var(--text2);max-width:820px;margin:0 0 8px">
+        The biggest change in v3.0.0: the PostgreSQL database on RDS is <strong style="color:var(--text)">gone</strong>.
+        History now lives in a single SQLite file (schema v4, WAL mode) on the EC2 volume — the poller is the
+        sole writer, the dashboard reads live while polling runs, and the database is backed up to S3 every day.
+      </p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-top:22px">
+        <div style="background:rgba(10,18,32,.65);border:1px solid var(--border);border-radius:var(--r);padding:16px">
+          <div style="font-size:1.3rem;margin-bottom:6px">💸</div>
+          <div style="font-weight:700;margin-bottom:4px">$0 database</div>
+          <div style="font-size:.85rem;color:var(--text2)">No RDS instance (~$15/mo after free tier), no DB credentials, no Secrets Manager secret — one less thing to pay for and leak.</div>
+        </div>
+        <div style="background:rgba(10,18,32,.65);border:1px solid var(--border);border-radius:var(--r);padding:16px">
+          <div style="font-size:1.3rem;margin-bottom:6px">🛡️</div>
+          <div style="font-weight:700;margin-bottom:4px">Still durable</div>
+          <div style="font-size:.85rem;color:var(--text2)">Daily online backup uploaded to <code>s3://…/backups/lifecycle-YYYY-MM-DD.db</code> (7-day retention) replaces RDS point-in-time recovery.</div>
+        </div>
+        <div style="background:rgba(10,18,32,.65);border:1px solid var(--border);border-radius:var(--r);padding:16px">
+          <div style="font-size:1.3rem;margin-bottom:6px">⚡</div>
+          <div style="font-weight:700;margin-bottom:4px">Simpler everywhere</div>
+          <div style="font-size:.85rem;color:var(--text2)">Schema auto-creates on startup, Docker Compose drops from 3 services to 2, and both CloudFormation templates get shorter — nothing to provision or migrate.</div>
+        </div>
+      </div>
+      <p style="font-size:.85rem;color:var(--text3);margin:18px 0 0">Trade-off, honestly: single-host by design (one writer). For a self-hosted single-account tracker that is the right shape — and the S3 backup keeps history safe if the box dies.</p>
     </div>
   </div>
 </section>
@@ -706,7 +739,7 @@ footer{
             </div>
             <div>
               <div class="sim-logo-text">AWS TRACKER</div>
-              <div style="font-family:var(--font-mono);font-size:.58rem;color:var(--text3)">v2.1.0</div>
+              <div style="font-family:var(--font-mono);font-size:.58rem;color:var(--text3)">v3.0.0</div>
             </div>
           </div>
           <div class="sim-nav-item active" data-tab="overview" onclick="switchSimTab('overview', this)">◈ Overview</div>
@@ -735,7 +768,7 @@ footer{
     <div class="demo-header reveal">
       <div class="section-tag">Coverage</div>
       <h2>What gets tracked</h2>
-      <p>20 AWS resource types supported today. Click <strong style="color:var(--accent)">View Info</strong> to see what data is collected for each.</p>
+      <p>24 AWS resource types supported today. Click <strong style="color:var(--accent)">View Info</strong> to see what data is collected for each.</p>
     </div>
 
     <div class="services-grid reveal" id="services-grid">
@@ -841,11 +874,14 @@ footer{
       </div>
 
       <!-- Future integrations -->
-      <div class="service-card future">
-        <div class="service-icon" style="background:rgba(30,41,59,.5);color:var(--text3)">⚡</div>
-        <div class="service-name" style="color:var(--text2)">Lambda Functions</div>
-        <div class="service-desc" style="color:var(--text3)">Invocation count, cold starts, error rates, cost per function.</div>
-        <span class="service-badge future">Future Integration</span>
+      <div class="service-card supported">
+        <div class="service-icon" style="background:rgba(249,115,22,.08);color:#f97316">⚡</div>
+        <div class="service-name">Lambda Functions</div>
+        <div class="service-desc">Runtime, memory, timeout, state and tags per function — inventory for the usage-priced services.</div>
+        <span class="service-badge live" onclick="toggleInfo(this)">View Info</span>
+        <div class="service-info-panel">
+          Collects via <code>list_functions</code> + <code>list_tags</code>. Tracks runtime, memory size, timeout, state and last-modified. Usage-based pricing (requests/GB-s) is not modelled as run-rate, so it shows $0 — use Cost Explorer actuals for real spend.
+        </div>
       </div>
 
       <div class="service-card supported">
@@ -878,11 +914,14 @@ footer{
         </div>
       </div>
 
-      <div class="service-card future">
-        <div class="service-icon" style="background:rgba(30,41,59,.5);color:var(--text3)">📬</div>
-        <div class="service-name" style="color:var(--text2)">SQS Queues</div>
-        <div class="service-desc" style="color:var(--text3)">Message counts, DLQ monitoring, idle queue detection.</div>
-        <span class="service-badge future">Future Integration</span>
+      <div class="service-card supported">
+        <div class="service-icon" style="background:rgba(236,72,153,.08);color:#ec4899">📬</div>
+        <div class="service-name">SQS Queues</div>
+        <div class="service-desc">Queue inventory with creation time and tags — usage-based, so $0 run-rate.</div>
+        <span class="service-badge live" onclick="toggleInfo(this)">View Info</span>
+        <div class="service-info-panel">
+          Collects via <code>list_queues</code> + <code>get_queue_attributes</code> + <code>list_queue_tags</code>. Tracks creation timestamp and tags. Per-request pricing is usage-based and not modelled as run-rate.
+        </div>
       </div>
 
       <div class="service-card supported">
@@ -955,11 +994,24 @@ footer{
         </div>
       </div>
 
-      <div class="service-card future">
-        <div class="service-icon" style="background:rgba(30,41,59,.5);color:var(--text3)">🔑</div>
-        <div class="service-name" style="color:var(--text2)">KMS Keys</div>
-        <div class="service-desc" style="color:var(--text3)">Key rotation status, pending deletion, unused key detection.</div>
-        <span class="service-badge future">Future Integration</span>
+      <div class="service-card supported">
+        <div class="service-icon" style="background:rgba(245,158,11,.08);color:#f59e0b">🔑</div>
+        <div class="service-name">KMS Keys</div>
+        <div class="service-desc">Customer-managed key inventory at $1/key-month. AWS-managed keys are skipped.</div>
+        <span class="service-badge live" onclick="toggleInfo(this)">View Info</span>
+        <div class="service-info-panel">
+          Collects via <code>list_keys</code> + <code>describe_key</code> + <code>list_resource_tags</code>. Tracks key state, manager type (AWS vs customer) and enabled flag; only customer-managed keys are costed at $1/key-month.
+        </div>
+      </div>
+
+      <div class="service-card supported">
+        <div class="service-icon" style="background:rgba(59,130,246,.08);color:#3b82f6">🗄️</div>
+        <div class="service-name">DynamoDB Tables</div>
+        <div class="service-desc">Table inventory with billing mode, status and size — usage-based, so $0 run-rate.</div>
+        <span class="service-badge live" onclick="toggleInfo(this)">View Info</span>
+        <div class="service-info-panel">
+          Collects via <code>list_tables</code> + <code>describe_table</code> + <code>list_tags_of_resource</code>. Tracks table status, billing mode (on-demand/provisioned), size and item count. Usage-based pricing is not modelled as run-rate.
+        </div>
       </div>
 
     </div>
@@ -996,7 +1048,7 @@ footer{
             </div>
             <div class="flow-content">
               <div class="flow-title">Poller collects all resources</div>
-              <div class="flow-desc">boto3 queries all 10 AWS services in parallel. Results written to RDS PostgreSQL. Soft delete tracks disappeared resources.</div>
+              <div class="flow-desc">boto3 polls all services concurrently — fast-changing types every cycle, slow types (S3, IAM, snapshots…) daily. Results written to SQLite (WAL) on the EC2 volume — no database server. Soft delete tracks disappeared resources.</div>
             </div>
           </div>
           <div class="flow-step">
@@ -1006,7 +1058,7 @@ footer{
             </div>
             <div class="flow-content">
               <div class="flow-title">Alert engine evaluates rules</div>
-              <div class="flow-desc">10 built-in rules run after every poll. Deduplication prevents repeat alerts. Auto-resolve when condition clears. SNS sends email.</div>
+              <div class="flow-desc">22 built-in rules run after every poll — including security findings: public S3 buckets, sensitive ports open to the internet, unencrypted EBS/RDS, old IAM access keys, users without MFA, idle EC2. Deduplication prevents repeat alerts, auto-resolve when conditions clear, SNS email plus optional webhook.</div>
             </div>
           </div>
           <div class="flow-step">
@@ -1024,8 +1076,8 @@ footer{
               <div class="flow-num">5</div>
             </div>
             <div class="flow-content">
-              <div class="flow-title">EC2 + RDS stop themselves</div>
-              <div class="flow-desc">After snapshot upload completes, systemd service stops RDS then EC2 via AWS CLI. Zero compute charges between polls.</div>
+              <div class="flow-title">EC2 stops itself</div>
+              <div class="flow-desc">After snapshot upload completes, systemd stops EC2 via AWS CLI. The SQLite database stays on EBS and is backed up to S3 daily — no RDS to stop, start, or pay for. Zero compute charges between polls.</div>
             </div>
           </div>
         </div>
@@ -1038,10 +1090,10 @@ footer{
 <span class="k">services:</span>
   <span class="s">app:</span>        <span class="c"># Flask dashboard :5000</span>
   <span class="s">poller:</span>     <span class="c"># boto3 collector</span>
-  <span class="s">postgres:</span>   <span class="c"># local dev only</span>
 
-<span class="c"># Production: RDS PostgreSQL</span>
-<span class="c"># All via environment variables</span>
+<span class="c"># No database server — SQLite (schema v4) lives on the</span>
+<span class="c"># shared tracker_data volume (/data/lifecycle.db),</span>
+<span class="c"># backed up to S3 daily. All via environment variables.</span>
           </div>
           <div style="font-size:.65rem;text-transform:uppercase;letter-spacing:.1em;color:var(--text3);margin:16px 0 12px">Access Modes</div>
           <div style="display:flex;flex-direction:column;gap:8px">
@@ -1163,7 +1215,7 @@ s3:PutObject (snapshots bucket)
       <h2>Pay almost nothing</h2>
       <p>
         <strong>The AWS Resource Lifecycle Tracker tool is completely free and open source.</strong><br>
-        However, running it in your own AWS account may incur small infrastructure charges (EC2, RDS, S3, etc.) depending on your usage. We help you minimize these costs.
+        However, running it in your own AWS account may incur small infrastructure charges (EC2, S3, CloudFront, etc.) depending on your usage. Since v3.0.0 there is no RDS database to pay for — SQLite runs on the EC2 volume for $0.
       </p>
     </div>
     <div class="cost-grid reveal">
@@ -1174,7 +1226,7 @@ s3:PutObject (snapshots bucket)
         <div class="cost-divider"></div>
         <ul class="cost-features">
           <li>EC2 t3.micro 750 hrs free</li>
-          <li>RDS db.t3.micro 750 hrs free</li>
+          <li>SQLite database — $0, no RDS instance</li>
           <li>S3 5GB storage free</li>
           <li>CloudFront 1TB transfer free</li>
           <li>SNS 1M notifications free</li>
@@ -1189,7 +1241,7 @@ s3:PutObject (snapshots bucket)
         <ul class="cost-features">
           <li>Polls Mon + Thu only</li>
           <li>EC2 runs ~17 hrs/month</li>
-          <li>RDS runs ~17 hrs/month</li>
+          <li>No database server (SQLite) — $0</li>
           <li>Auto-stops after each poll</li>
           <li>CloudFront always-on snapshot</li>
           <li>96% cheaper than always-on</li>
@@ -1202,7 +1254,7 @@ s3:PutObject (snapshots bucket)
         <div class="cost-divider"></div>
         <ul class="cost-features">
           <li>EC2 t3.micro 24/7</li>
-          <li>RDS db.t3.micro 24/7</li>
+          <li>SQLite on EBS — no RDS cost</li>
           <li>Live real-time dashboard</li>
           <li>No scheduling complexity</li>
           <li>Best for active monitoring</li>
@@ -1233,7 +1285,7 @@ s3:PutObject (snapshots bucket)
         <div class="deploy-title">Full Time (CloudFormation)</div>
         <div class="deploy-desc">
           <strong>Auto-provisioned, always-on.</strong><br>
-          Use the <b>Full Time</b> CloudFormation template to provision all AWS resources (EC2, RDS, S3, IAM, etc.) automatically. You only provide basic info (key pair, email, etc.) and CloudFormation handles the rest. The stack runs 24/7 for real-time monitoring.
+          Use the <b>Full Time</b> CloudFormation template to provision all AWS resources (EC2, S3, IAM, etc. — the SQLite database runs on the EC2 volume, no RDS) automatically. You only provide basic info (key pair, email, etc.) and CloudFormation handles the rest. The stack runs 24/7 for real-time monitoring.
         </div>
         <div class="deploy-steps">
           <div class="deploy-step"><div class="deploy-step-num">1</div>Download the Full Time template</div>
@@ -1278,8 +1330,8 @@ s3:PutObject (snapshots bucket)
         <div class="deploy-steps">
           <div class="deploy-step"><div class="deploy-step-num">1</div>Clone the repo to your machine or EC2 instance</div>
           <div class="deploy-step"><div class="deploy-step-num">2</div>Copy .env.example → .env, fill in your resource info</div>
-          <div class="deploy-step"><div class="deploy-step-num">3</div>Create AWS resources (RDS, S3, etc.) manually</div>
-          <div class="deploy-step"><div class="deploy-step-num">4</div>Apply db/schema.sql to your RDS instance</div>
+          <div class="deploy-step"><div class="deploy-step-num">3</div>Create AWS resources (S3 bucket, etc.) manually</div>
+          <div class="deploy-step"><div class="deploy-step-num">4</div>No DB setup — SQLite schema auto-creates on first run (<code>db/schema.sqlite.sql</code>)</div>
           <div class="deploy-step"><div class="deploy-step-num">5</div>Run <code>docker compose up</code></div>
           <div class="deploy-step"><div class="deploy-step-num">6</div>Open port 5000 in your Security Group (if needed)</div>
         </div>
@@ -1333,8 +1385,8 @@ s3:PutObject (snapshots bucket)
     <a href="https://www.adityanair.tech" target="_blank">Portfolio</a>
   </div>
   <div class="footer-badges">
-    <span class="footer-badge">Python 3.12</span>
-    <span class="footer-badge">PostgreSQL 16</span>
+    <span class="footer-badge">Python 3.15</span>
+    <span class="footer-badge">SQLite · Schema v4</span>
     <span class="footer-badge">Docker</span>
     <span class="footer-badge">Flask</span>
     <span class="footer-badge">AWS</span>
@@ -1638,8 +1690,8 @@ window.addEventListener('scroll', () => {
 
 // ── INIT ──
 window.addEventListener('load', () => {
-  animateCount('count-resources', 20);
-  animateCount('count-alerts', 15);
+  animateCount('count-resources', 24);
+  animateCount('count-alerts', 22);
   animateCount('count-cost', 0.54);
   animateCount('count-deploy', 15);
   renderDashboard(currentPersona, currentSimTab);

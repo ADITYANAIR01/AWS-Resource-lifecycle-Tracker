@@ -1,0 +1,84 @@
+# =============================================================================
+# Example policies for the Custodian-lite policy engine (poller/policy.py).
+#
+# Copy this file to config/policies.yaml (git-ignored — do not commit real
+# policies) or point POLICIES_FILE at your own file. The poller loads
+# $POLICIES_FILE first, else ./config/policies.yaml; this .example.yaml is
+# NEVER loaded automatically.
+#
+# Safety: every policy is dry_run BY DEFAULT (including when dry_run is
+# omitted). A dry-run policy only logs "POLICY DRY-RUN would ..." and writes
+# a remediation_actions audit row — it makes no AWS calls. Set
+# dry_run: false only when you trust the actions, and review the dry-run
+# audit rows first (actor='policy-engine' in remediation_actions).
+#
+# Filters (all must match; unknown filter -> whole policy skipped):
+#   state: <exact>                 e.g. state: running
+#   tag:Key=value                  e.g. - tag:Environment=dev
+#   tag:Key                        tag key exists, e.g. - tag:Owner
+#   age_days: "> 7"                created_at older than N days
+#                                  (also >=, <, <=, or a plain number)
+#   last_modified_days: "> 7"      time in current state over N days
+#                                  (also >=, <, <=, or a plain number)
+#   run_rate_usd: "> 100"          estimated monthly run-rate over N USD
+#
+# Actions:
+#   notify   log + audit (best-effort webhook if WEBHOOK_URL is set)
+#   tag      add tags (ec2 / ebs_volume / elastic_ip only)
+#   stop     stop EC2 instance (ec2 only, live state re-checked first)
+# =============================================================================
+
+policies:
+  # ---------------------------------------------------------------------------
+  # 1. Old running dev EC2: notify, stamp a review tag, then stop.
+  #    dry_run stays ON until the dry-run audit rows look right — note the
+  #    notify/tag actions would also be suppressed in dry-run, which is the
+  #    point: nothing happens until you flip dry_run to false.
+  # ---------------------------------------------------------------------------
+  - name: stop-untagged-test-ec2
+    resource: ec2
+    filters:
+      - state: running
+      - tag:Environment=dev
+      - age_days: "> 7"
+    actions:
+      - type: notify
+      - type: tag
+        tags: {ReviewBy: "2026-01-01"}
+      - type: stop
+    dry_run: true
+
+  # ---------------------------------------------------------------------------
+  # 2. Orphan (unattached) EBS volumes older than a week in that state:
+  #    notify only, so this one is safe to enable for real (dry_run: false).
+  #    Notify never mutates AWS resources. The default is dry_run: true, so
+  #    the explicit false below is required for notifications to be sent.
+  # ---------------------------------------------------------------------------
+  - name: notify-orphan-ebs-volumes
+    resource: ebs_volume
+    filters:
+      - state: available
+      - last_modified_days: "> 7"
+    actions:
+      - type: notify
+        message: "EBS volume has been unattached for over 7 days — verify before storage charges pile up."
+    dry_run: false
+
+  # ---------------------------------------------------------------------------
+  # 3. Expensive EC2 instances: notify + stamp an Owner placeholder tag so
+  #    ownership can be chased up. NOTE: the engine has no negated tag
+  #    filter, so this fires for ALL expensive EC2 (not only those missing
+  #    Owner); check the Owner tag when following up. dry_run: true until
+  #    the matched set is reviewed in the audit table.
+  # ---------------------------------------------------------------------------
+  - name: expensive-ec2-owner-review
+    resource: ec2
+    filters:
+      - run_rate_usd: "> 100"
+      - age_days: "> 30"
+    actions:
+      - type: notify
+        message: "Expensive EC2 instance (> $100/mo run-rate) — confirm an Owner tag is set."
+      - type: tag
+        tags: {Owner: "review-required", ReviewBy: "2026-01-01"}
+    dry_run: true

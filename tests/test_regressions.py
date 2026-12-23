@@ -30,6 +30,7 @@ import os
 import re
 import sys
 import types
+from datetime import UTC
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,9 +188,10 @@ def _app_main():
 
 
 class _FakeCursor:
-    def __init__(self, fail_first_with=None):
+    def __init__(self, fail_first_with=None, exists=False):
         self.executes = []
         self.fail_first_with = fail_first_with
+        self.exists = exists
         self.calls = 0
 
     def __enter__(self):
@@ -205,7 +207,8 @@ class _FakeCursor:
         self.executes.append((query, params))
 
     def fetchone(self):
-        return (True,)
+        # Upsert existence pre-check: (1,) = row exists, None = new row
+        return (1,) if self.exists else None
 
 
 class _FakeConn:
@@ -247,41 +250,32 @@ def _base_resource(**overrides):
 def test_upsert_clock_state_change_only_and_activity_passthrough():
     queries = _poller_queries()
 
-    cur = _FakeCursor()
+    cur = _FakeCursor(exists=False)
     conn = _FakeConn(cur)
     result = queries.insert_or_update_resource(
         conn, _base_resource(last_activity_at=None)
     )
     assert result == "inserted"
-    assert len(cur.executes) == 1
-    query, params = cur.executes[0]
+    # existence pre-check SELECT + INSERT ... ON CONFLICT
+    assert len(cur.executes) == 2
+    query, params = cur.executes[1]
     flat = _norm_ws(query)
     # last_modified moves ONLY on state change — tag drift must not refresh it
-    assert "IS DISTINCT FROM EXCLUDED.state" in flat
-    assert "last_modified = NOW()" not in flat
-    # Activity clock is written through verbatim (nullable)
+    assert "resources.state IS NOT excluded.state" in flat
+    assert "CASE" in flat
+    # Activity clock is written through verbatim (nullable), param index 10
     assert "last_activity_at" in flat
-    assert params[7] is None
+    assert params[10] is None
+    # v2 conflict target is region/account-scoped
+    assert "ON CONFLICT (account_id, region, resource_type, resource_id)" in flat
 
-    # Non-null activity value passes through in the same position
-    cur2 = _FakeCursor()
+    # Existing row + non-null activity value passes through in same position
+    cur2 = _FakeCursor(exists=True)
     conn2 = _FakeConn(cur2)
-    queries.insert_or_update_resource(conn2, _base_resource(last_activity_at="2026-01-01"))
-    assert cur2.executes[0][1][7] == "2026-01-01"
+    assert queries.insert_or_update_resource(conn2, _base_resource(last_activity_at="2026-01-01")) == "updated"
+    assert cur2.executes[1][1][10] == "2026-01-01"
 
-    # Legacy DB without migration 001: UndefinedColumn-style failure on the
-    # new shape must roll back and retry the legacy shape — never raise.
-    cur3 = _FakeCursor(
-        fail_first_with=Exception('column "last_activity_at" does not exist')
-    )
-    conn3 = _FakeConn(cur3)
-    result3 = queries.insert_or_update_resource(conn3, _base_resource())
-    assert result3 == "inserted"
-    assert conn3.rollbacks == 1
-    assert len(cur3.executes) == 1
-    assert "last_activity_at" not in _norm_ws(cur3.executes[0][0])
-
-    # Unrelated DB errors must still propagate (no silent swallowing)
+    # DB errors must propagate (no silent swallowing, no legacy fallback in v2)
     cur4 = _FakeCursor(fail_first_with=Exception("connection reset by peer"))
     with pytest.raises(Exception, match="connection reset"):
         queries.insert_or_update_resource(_FakeConn(cur4), _base_resource())
@@ -299,11 +293,17 @@ def test_iam_rule_uses_activity_clock_with_null_suppress():
     query = rule["query"]
     assert "last_activity_at" in query
     assert "last_modified" not in query
-    assert "make_interval(days => %s)" in query
-    assert "INTERVAL '%s" not in query
+    # Portable ISO cutoff bound as a parameter (no dialect INTERVAL syntax)
+    assert "last_activity_at < ?" in query
+    assert "INTERVAL" not in query
+    assert "make_interval" not in query
     assert "IS NOT NULL" in query
     params = rule["get_params"]()
-    assert len(params) == 1 and isinstance(params[0], int)
+    assert len(params) == 1 and isinstance(params[0], str)
+    from datetime import datetime
+    cutoff = datetime.fromisoformat(params[0])
+    age_days = (datetime.now(UTC) - cutoff).days
+    assert 89 <= age_days <= 90
     msg = rule["message_fn"]({"resource_name": "alice"})
     assert "alice" in msg
 
@@ -372,13 +372,20 @@ class _FakeAPIConn:
 
 
 def _call_list_resources(monkeypatch, **qs):
+    from urllib.parse import urlencode
+
     import flask
 
     route_mod = _route_resources()
     fake = _FakeAPIConn()
     monkeypatch.setattr(route_mod, "get_connection", lambda: fake)
-    monkeypatch.setattr(flask.request, "args", dict(qs))
-    payload = route_mod.list_resources()
+    # Real Flask: request is a LocalProxy needing a request context
+    # (the old monkeypatch-on-proxy approach only worked with the stub).
+    app = flask.Flask("test_pagination")
+    with app.test_request_context("/api/resources?" + urlencode(qs)):
+        payload = route_mod.list_resources()
+    if hasattr(payload, "get_json"):
+        payload = payload.get_json()
     limit_param = fake.cursor_obj.executes[1][1][-2]
     return payload, limit_param
 
@@ -410,19 +417,19 @@ def test_cost_floors_and_placeholders():
         estimate_elastic_ip_cost,
     )
 
-    # EIP: 1-hour floor
-    assert estimate_elastic_ip_cost() == Decimal("0.005")
+    # EIP: monthly run-rate ($0.005/hr x 730h)
+    assert estimate_elastic_ip_cost() == Decimal("3.65")
     # CloudFront: daily placeholder
     assert CloudFrontCollector._DAILY_PLACEHOLDER_COST_USD == Decimal("0.01")
     # S3: zero (usage not metered in v1)
     assert S3Collector.RESOURCE_TYPE == "s3"
 
     # EKS: nodegroup cost uses the FIRST listed instance type only
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from collectors.eks import EKSCollector
 
-    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    created = datetime(2026, 1, 1, tzinfo=UTC)
 
     class _FakeEKS:
         def get_paginator(self, name):
@@ -446,13 +453,11 @@ def test_cost_floors_and_placeholders():
 
     collector = EKSCollector(None, "123456789012", "ap-south-1")
     grouped = collector._collect_nodegroups(_FakeEKS(), "cluster", created)
-    expected = estimate_eks_nodegroup_cost("m5.large", 2, created)
-    assert grouped["cost"] == round(expected, 4)
+    # Nodegroup EC2 cost is $0 here — nodes are charged via EC2 collector
+    # rows (avoids double-counting in overview totals)
+    assert grouped["cost"] == Decimal("0")
+    assert estimate_eks_nodegroup_cost("m5.large", 2, created) == Decimal("0")
     assert grouped["items"][0]["instance_types"] == ["m5.large", "m5.xlarge"]
-    # ...and it must NOT equal the second-type pricing
-    assert grouped["cost"] != round(
-        estimate_eks_nodegroup_cost("m5.xlarge", 2, created), 4
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +495,7 @@ def test_no_sql_fstrings_in_query_code():
         PROJECT_ROOT / "app" / "routes" / "poller.py",
         PROJECT_ROOT / "poller" / "db" / "queries.py",
         PROJECT_ROOT / "poller" / "alerts" / "rules.py",
+        PROJECT_ROOT / "app" / "routes" / "features.py",
     ]
     violations = []
     for target in targets:

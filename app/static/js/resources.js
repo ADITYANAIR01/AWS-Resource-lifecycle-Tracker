@@ -1,12 +1,15 @@
 'use strict';
 
 let allResources = [];
-let filteredResources = [];
 let currentPage = 1;
-const PAGE_SIZE = 50;
+let totalPages = 1;
+let totalResources = 0;
+const PAGE_SIZE = 25;
 let sortKey = 'created_at';
 let sortDir = -1;
 let activePanelKey = null;
+let resourcesLoading = false;
+let resourceRequestId = 0;
 
 function getUrlParam(key) {
   return new URLSearchParams(window.location.search).get(key) || '';
@@ -20,52 +23,133 @@ function findResource(resourceType, resourceId) {
   return allResources.find((r) => r.resource_type === resourceType && r.resource_id === resourceId) || null;
 }
 
-async function loadResources() {
-  const data = await apiFetch('/api/resources?page_size=500');
-  if (!data) return;
-  allResources = data.resources || [];
-  const typeParam = getUrlParam('type');
-  if (typeParam) { const sel = document.getElementById('filter-type'); if (sel) sel.value = typeParam; }
-  applyFilters();
-  document.getElementById('resources-subtitle').textContent = `${allResources.length} resources tracked`;
+function finiteNumber(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function applyFilters() {
-  const type   = document.getElementById('filter-type')?.value   || '';
-  const state  = document.getElementById('filter-state')?.value  || '';
+function currentFilterParams() {
+  const params = new URLSearchParams();
+  const type = document.getElementById('filter-type')?.value || '';
+  const state = document.getElementById('filter-state')?.value || '';
   const region = document.getElementById('filter-region')?.value || '';
-  const search = (document.getElementById('search-input')?.value || '').toLowerCase();
+  const account = document.getElementById('filter-account')?.value || '';
+  const search = (document.getElementById('search-input')?.value || '').trim();
 
-  filteredResources = allResources.filter(r => {
-    if (type   && r.resource_type !== type)  return false;
-    if (state) {
-      const resourceState = (r.state || '').toLowerCase();
-      if (resourceState !== state.toLowerCase()) return false;
-    }
-    if (region && r.region !== region)        return false;
-    if (search) {
-      const hay = `${r.resource_name} ${r.resource_id} ${r.resource_type}`.toLowerCase();
-      if (!hay.includes(search)) return false;
-    }
-    return true;
-  });
-  currentPage = 1;
+  if (type) params.set('type', type);
+  if (state) params.set('state', state);
+  if (region) params.set('region', region);
+  if (account) params.set('account', account);
+  if (search) params.set('search', search);
+  params.set('page', String(currentPage));
+  params.set('page_size', String(PAGE_SIZE));
+  return params;
+}
+
+async function loadResources() {
+  const requestId = ++resourceRequestId;
+  resourcesLoading = true;
+  renderLoadingState();
+
+  const params = currentFilterParams();
+  const data = await apiFetch(`/api/resources?${params.toString()}`);
+  if (requestId !== resourceRequestId) return;
+
+  resourcesLoading = false;
+  if (!data) {
+    renderLoadError();
+    return;
+  }
+
+  allResources = Array.isArray(data.resources) ? data.resources : [];
+  totalResources = Math.max(0, finiteNumber(data.total, allResources.length));
+  totalPages = Math.max(1, Math.floor(finiteNumber(data.pages, Math.ceil(totalResources / PAGE_SIZE))));
+  currentPage = Math.max(1, Math.floor(finiteNumber(data.page, currentPage)));
+
+  document.getElementById('resources-subtitle').textContent = `${totalResources} resources tracked`;
   sortResources();
   renderTable();
 }
 
-const handleSearch = debounce(applyFilters, 200);
+function applyFilters() {
+  currentPage = 1;
+  loadResources();
+}
+
+const handleSearch = debounce(applyFilters, 300);
+
+async function loadFacets() {
+  const facets = await apiFetch('/api/meta/facets');
+  if (!facets) return;
+
+  populateFacetSelect('filter-region', facets.regions, 'All Regions', (value) => value);
+  populateFacetSelect('filter-state', facets.states, 'All States', formatStateFacetLabel);
+  populateFacetSelect('filter-account', facets.accounts, 'All Accounts', (value) => value);
+}
+
+function populateFacetSelect(selectId, values, emptyLabel, labelFormatter) {
+  const select = document.getElementById(selectId);
+  if (!select || !Array.isArray(values)) return;
+
+  const selectedValue = select.value;
+  const uniqueValues = [...new Set(values
+    .filter((value) => value !== null && value !== undefined && String(value) !== '')
+    .map(String))];
+
+  const fragment = document.createDocumentFragment();
+  const emptyOption = document.createElement('option');
+  emptyOption.value = '';
+  emptyOption.textContent = emptyLabel;
+  fragment.appendChild(emptyOption);
+
+  uniqueValues.forEach((value) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = labelFormatter(value);
+    fragment.appendChild(option);
+  });
+
+  select.replaceChildren(fragment);
+  if ([...select.options].some((option) => option.value === selectedValue)) {
+    select.value = selectedValue;
+  }
+}
+
+function formatStateFacetLabel(value) {
+  const labels = {
+    running: 'Running',
+    stopped: 'Stopped',
+    available: 'Available',
+    'in-use': 'In Use',
+    unused: 'Unused',
+    associated: 'Associated',
+    unassociated: 'Unassociated',
+    attached: 'Attached',
+    detached: 'Detached',
+    main: 'Main',
+    active: 'Active',
+    inactive: 'Inactive',
+    pending: 'Pending',
+    provisioning: 'Provisioning',
+    deleting: 'Deleting',
+    failed: 'Failed',
+    deployed: 'Deployed',
+    inprogress: 'In Progress',
+  };
+  return labels[value] || value;
+}
 
 function sortBy(key) {
   if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = -1; }
   document.querySelectorAll('.data-table thead th').forEach(th => th.classList.remove('sorted'));
   const idx = ['resource_type','resource_name','state','region','created_at','estimated_cost_usd'].indexOf(key);
   if (idx >= 0) document.querySelectorAll('.data-table thead th')[idx]?.classList.add('sorted');
-  sortResources(); renderTable();
+  sortResources();
+  if (!resourcesLoading) renderTable();
 }
 
 function sortResources() {
-  filteredResources.sort((a, b) => {
+  allResources.sort((a, b) => {
     let va = a[sortKey] ?? '', vb = b[sortKey] ?? '';
     if (sortKey === 'estimated_cost_usd') { va = parseFloat(va)||0; vb = parseFloat(vb)||0; }
     else if (sortKey === 'created_at') { va = va ? new Date(va).getTime():0; vb = vb ? new Date(vb).getTime():0; }
@@ -74,14 +158,47 @@ function sortResources() {
   });
 }
 
+function renderLoadingState() {
+  const tbody = document.getElementById('resources-tbody');
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="8"><div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="skeleton skeleton-text" style="width:100%;height:18px"></div>
+      <div class="skeleton skeleton-text" style="width:90%;height:18px"></div>
+      <div class="skeleton skeleton-text" style="width:95%;height:18px"></div>
+    </div></td></tr>`;
+  }
+  const count = document.getElementById('resources-count');
+  if (count) count.textContent = 'Loading...';
+  const subtitle = document.getElementById('resources-subtitle');
+  if (subtitle) subtitle.textContent = 'Loading...';
+  const pagination = document.getElementById('pagination');
+  if (pagination) pagination.innerHTML = '';
+}
+
+function renderLoadError() {
+  const tbody = document.getElementById('resources-tbody');
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">
+      <div class="empty-state-icon">!</div>
+      <div class="empty-state-title">Failed to load resources</div>
+      <div class="empty-state-sub">Failed to load resources — check the dashboard/API is reachable.</div>
+    </div></td></tr>`;
+  }
+  const count = document.getElementById('resources-count');
+  if (count) count.textContent = 'Resources unavailable';
+  const subtitle = document.getElementById('resources-subtitle');
+  if (subtitle) subtitle.textContent = 'Resources unavailable';
+  const pagination = document.getElementById('pagination');
+  if (pagination) pagination.innerHTML = '';
+}
+
 function renderTable() {
   const tbody = document.getElementById('resources-tbody');
-  const page  = filteredResources.slice((currentPage-1)*PAGE_SIZE, currentPage*PAGE_SIZE);
 
-  if (page.length === 0) {
+  if (allResources.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><div class="empty-state-icon">⬚</div><div class="empty-state-title">No resources found</div><div class="empty-state-sub">Try adjusting your filters</div></div></td></tr>`;
   } else {
-    tbody.innerHTML = page.map((r, i) => {
+    tbody.innerHTML = allResources.map((r, i) => {
       const tagsHtml = r.tags && Object.keys(r.tags).length > 0
         ? Object.entries(r.tags).slice(0,2).map(([k,v]) =>
             `<span class="tag-pill" title="${esc(`${k}:${v}`)}"><span class="tag-key">${esc(k)}</span><span style="color:var(--text-dim)">:</span><span class="tag-val">${esc(trunc(v,16))}</span></span>`
@@ -111,24 +228,24 @@ function renderTable() {
     bindRowInteractions();
   }
 
-  const total = filteredResources.length;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  document.getElementById('resources-count').textContent = `${total} resource${total!==1?'s':''}`;
+  document.getElementById('resources-count').textContent = `${totalResources} resource${totalResources!==1?'s':''}`;
 
   const pg = document.getElementById('pagination');
-  if (pages <= 1) { pg.innerHTML = ''; return; }
+  if (totalPages <= 1) { pg.innerHTML = ''; return; }
   let btns = `<button class="page-btn" ${currentPage===1?'disabled':''} onclick="goPage(${currentPage-1})">‹</button>`;
-  for (let p=1; p<=pages; p++) {
-    if (p===1||p===pages||Math.abs(p-currentPage)<=1) btns += `<button class="page-btn${p===currentPage?' active':''}" onclick="goPage(${p})">${p}</button>`;
+  for (let p=1; p<=totalPages; p++) {
+    if (p===1||p===totalPages||Math.abs(p-currentPage)<=1) btns += `<button class="page-btn${p===currentPage?' active':''}" onclick="goPage(${p})">${p}</button>`;
     else if (Math.abs(p-currentPage)===2) btns += `<span style="color:var(--text-dim);padding:0 4px">…</span>`;
   }
-  btns += `<button class="page-btn" ${currentPage===pages?'disabled':''} onclick="goPage(${currentPage+1})">›</button>`;
+  btns += `<button class="page-btn" ${currentPage===totalPages?'disabled':''} onclick="goPage(${currentPage+1})">›</button>`;
   pg.innerHTML = btns;
 }
 
 function goPage(p) {
-  currentPage = Math.max(1, Math.min(p, Math.ceil(filteredResources.length/PAGE_SIZE)));
-  renderTable();
+  const page = Math.max(1, Math.min(Number(p) || 1, totalPages));
+  if (page === currentPage) return;
+  currentPage = page;
+  loadResources();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -324,4 +441,12 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeResourcePanel();
 });
 
-document.addEventListener('DOMContentLoaded', loadResources);
+document.addEventListener('DOMContentLoaded', () => {
+  const typeParam = getUrlParam('type');
+  if (typeParam) {
+    const typeSelect = document.getElementById('filter-type');
+    if (typeSelect) typeSelect.value = typeParam;
+  }
+  loadFacets();
+  loadResources();
+});
